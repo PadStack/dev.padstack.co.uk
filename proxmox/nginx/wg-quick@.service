@@ -1,0 +1,15 @@
+[Unit]
+Description=WireGuard via wg-quick(8) for %I (Nix runtime)
+After=network-online.target
+Wants=network-online.target
+Before=nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/padstack/runtime/bin/wg-quick up %I
+ExecStop=/opt/padstack/runtime/bin/wg-quick down %I
+ExecReload=/bin/bash -c 'exec /opt/padstack/runtime/bin/wg syncconf %i <(exec /opt/padstack/runtime/bin/wg-quick strip %i)'
+
+[Install]
+WantedBy=multi-user.target
