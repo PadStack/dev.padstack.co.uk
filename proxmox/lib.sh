@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared helpers for PadStack Dev Proxmox container scripts.
 # Intended to be sourced by the container scripts, which run from opencode and
-# drive wyse1/wyse2/emailserver over SSH.
+# drive wyse1/wyse2/wyse3/emailserver over SSH.
 
 set -euo pipefail
 
@@ -50,8 +50,17 @@ _padstack_ssh_cleanup() {
 }
 
 padstack_ssh_init() {
-  local src="${SSH_KEY_SOURCE:-/root/.ssh/id_ed25519}"
-  [[ -r "${src}" ]] || die "SSH private key not readable: ${src}"
+  local src="${SSH_KEY_SOURCE:-}"
+  if [[ -z "${src}" ]]; then
+    local candidate
+    for candidate in /root/.ssh/id_ed25519 /etc/ssh/wyse-keys/id_ed25519; do
+      if [[ -r "${candidate}" ]]; then
+        src="${candidate}"
+        break
+      fi
+    done
+  fi
+  [[ -n "${src}" && -r "${src}" ]] || die "SSH private key not readable; set SSH_KEY_SOURCE"
   PADSTACK_SSH_KEY="$(mktemp "${TMPDIR:-/tmp}/padstack-proxmox-key.XXXXXX")"
   chmod 600 "${PADSTACK_SSH_KEY}"
   cat "${src}" > "${PADSTACK_SSH_KEY}"

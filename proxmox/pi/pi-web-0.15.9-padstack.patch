@@ -1,0 +1,131 @@
+diff --git a/server.ts b/server.ts
+index ac4c15c..98170a8 100644
+--- a/server.ts
++++ b/server.ts
+@@ -47,7 +47,9 @@ function getArg(name: string): string | undefined {
+   return undefined;
+ }
+ 
+-const AGENT_CMD = { command: 'npx', args: ['-y', '@earendil-works/pi-coding-agent@latest'] };
++const AGENT_CMD = process.env.PI_WEB_PI_COMMAND
++  ? { command: process.env.PI_WEB_PI_COMMAND, args: [] }
++  : { command: 'npx', args: ['-y', '@earendil-works/pi-coding-agent@latest'] };
+ const PORT = parseInt(getArg('port') || '8192', 10);
+ const HOST = getArg('host') || '127.0.0.1';
+ const IDLE_SESSION_TTL_MS = 60_000;
+diff --git a/src/App.tsx b/src/App.tsx
+index 65e57da..e638c10 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -84,7 +84,9 @@ type SessionStats = {
+   cost: number;
+ };
+ 
+-const WS_BASE = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
++const BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, '');
++const WS_BASE = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE_PATH}/`;
++const API_BASE = `${BASE_PATH}/api`;
+ const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+ const EXTERNAL_SESSION_SYNC_INTERVAL_MS = 1200;
+ 
+@@ -976,7 +978,7 @@ export default function App() {
+       const query = selectedProjectCwdRef.current
+         ? `?cwd=${encodeURIComponent(selectedProjectCwdRef.current)}`
+         : '';
+-      const res = await fetch(`/api/sessions${query}`, { signal });
++      const res = await fetch(`${API_BASE}/sessions${query}`, { signal });
+       if (!res.ok) throw new Error('failed to load sessions');
+       setSessions((await res.json()) as SessionSummary[]);
+     } catch (error) {
+@@ -998,7 +1000,7 @@ export default function App() {
+     setIsFolderBrowserLoading(true);
+     setFolderBrowserError(null);
+ 
+-    fetch(`/api/folders${query}`, { signal: controller.signal })
++    fetch(`${API_BASE}/folders${query}`, { signal: controller.signal })
+       .then(async (res) => {
+         if (!res.ok) throw new Error('failed to load folders');
+         return (await res.json()) as {
+@@ -1524,7 +1526,7 @@ export default function App() {
+   async function hydrateSessionMessages(cwd: string, file: string) {
+     try {
+       const res = await fetch(
+-        `/api/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
++        `${API_BASE}/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
+       );
+       if (!res.ok) return;
+       const messages = (await res.json()) as ParsedMessage[];
+@@ -1538,7 +1540,7 @@ export default function App() {
+ 
+   async function syncSessionMessagesFromDisk(cwd: string, file: string, signal: AbortSignal) {
+     const res = await fetch(
+-      `/api/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
++      `${API_BASE}/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
+       { signal },
+     );
+     if (!res.ok) return;
+@@ -1823,7 +1825,7 @@ export default function App() {
+   async function deleteSession(cwd: string, file: string) {
+     try {
+       await fetch(
+-        `/api/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
++        `${API_BASE}/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(file)}`,
+         { method: 'DELETE' },
+       );
+     } catch {
+diff --git a/src/main.tsx b/src/main.tsx
+index a170668..0f08bcf 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -6,7 +6,7 @@ import './styles.css';
+ 
+ ReactDOM.createRoot(document.getElementById('root')!).render(
+   <React.StrictMode>
+-    <BrowserRouter>
++    <BrowserRouter basename={import.meta.env.BASE_URL}>
+       <App />
+     </BrowserRouter>
+   </React.StrictMode>,
+diff --git a/src/styles.css b/src/styles.css
+index 9bc9558..b5baf83 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -1,6 +1,13 @@
+-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+ @import 'tailwindcss';
+ 
++@font-face {
++  font-family: 'Roboto Mono';
++  src: url('/fonts/roboto-mono-latin.woff2') format('woff2');
++  font-style: normal;
++  font-weight: 400 600;
++  font-display: swap;
++}
++
+ html,
+ body,
+ #root {
+@@ -17,7 +24,7 @@ body,
+ *::before,
+ *::after {
+   font-family:
+-    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
++    'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+     'Courier New', monospace !important;
+   font-size: 14px !important;
+ }
+diff --git a/vite.config.ts b/vite.config.ts
+index adcec03..eb604de 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
+ 
+ const pkgPath = fileURLToPath(new URL('./package.json', import.meta.url));
+ const { version } = JSON.parse(readFileSync(pkgPath, 'utf-8'));
++const basePath = process.env.PI_WEB_BASE_PATH || '/';
+ 
+ export default defineConfig({
++  base: basePath,
+   define: { __APP_VERSION__: JSON.stringify(version) },
+   plugins: [
+     tailwindcss(),

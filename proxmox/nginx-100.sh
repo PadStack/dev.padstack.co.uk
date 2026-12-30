@@ -309,7 +309,7 @@ EOF
 
   # Check the app proxy routes if the app LXCs are already running.
   pct_script "${NGINX_HOST}" "${NGINX_VMID}" <<'EOF' || true
-for app in syson pcbjam; do
+for app in syson pcbjam pi; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/" || true)
   printf 'proxy /%s/ -> HTTP %s\n' "${app}" "${code}" >&2
 done
@@ -337,11 +337,12 @@ EOF
 set -euo pipefail
 curl -fsS --max-time 5 -H 'Host: dev.padstack.co.uk' http://10.210.55.2/ | grep -q '<title>PadStack Dev</title>'
 echo "dashboard: HTTP 200 (inside LXC)"
-for app in syson pcbjam; do
+for app in syson pcbjam pi; do
   body="$(curl -fsS --max-time 10 -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/")"
   case "${app}" in
     syson) grep -q '<title>SysON</title>' <<<"${body}" ;;
     pcbjam) grep -q '<title>PCBJam' <<<"${body}" ;;
+    pi) grep -q '<title>pi-web</title>' <<<"${body}" ;;
   esac
   echo "/${app}/: HTTP 200 (via LXC 100)"
 done

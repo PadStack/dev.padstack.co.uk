@@ -1,0 +1,36 @@
+[Unit]
+Description=PadStack Pi Web coding agent
+After=network-online.target nix-daemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+UMask=0077
+WorkingDirectory=/var/lib/pi/workspaces
+Environment=HOME=/var/lib/pi
+Environment=PATH=/opt/padstack/pi-runtime/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PI_WEB_PI_COMMAND=/opt/padstack/pi-runtime/bin/pi
+EnvironmentFile=-/etc/padstack/pi/opencode.env
+ExecStart=/opt/padstack/pi-runtime/bin/node /opt/padstack/pi-web/build/server/server.js --host __PI_IP__ --port __PI_PORT__
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+# Pi can execute commands, so give it only its persistent workspace/session tree.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/pi
+
+[Install]
+WantedBy=multi-user.target

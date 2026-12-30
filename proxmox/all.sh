@@ -12,10 +12,10 @@ usage() {
 Usage: all.sh <command> [--yes]
 
 Commands:
-  setup      Setup SysON (101), PCBJam (102), nginx (100), then deploy emailserver vhost
-  status     Show status for all three containers and the emailserver vhost
-  teardown   Destroy LXCs 101, 102, and 100 (Data in the containers is lost)
-  recreate   Recreate LXCs 101, 102, and 100 from scratch, then deploy emailserver vhost
+  setup      Setup SysON (101), PCBJam (102), Pi (103), nginx (100), then emailserver
+  status     Show status for all four containers and the emailserver vhost
+  teardown   Destroy LXCs 101, 102, 103, and 100 (Pi host data is preserved)
+  recreate   Recreate all four containers, then deploy the emailserver vhost
 
 Options:
   --yes, -y  Do not prompt for destructive actions
@@ -45,6 +45,8 @@ run_status() {
   "${SCRIPT_DIR}/syson-101.sh" status || rc=1
   echo "=== PCBJam (LXC ${PCBJAM_VMID} / ${PCBJAM_HOST}) ==="
   "${SCRIPT_DIR}/pcbjam-102.sh" status || rc=1
+  echo "=== Pi (LXC ${PI_VMID} / ${PI_HOST}) ==="
+  "${SCRIPT_DIR}/pi-103.sh" status || rc=1
   echo "=== nginx (LXC ${NGINX_VMID} / ${NGINX_HOST}) ==="
   "${SCRIPT_DIR}/nginx-100.sh" status || rc=1
   echo "=== emailserver vhost ==="
@@ -55,6 +57,7 @@ run_status() {
 setup_all() {
   "${SCRIPT_DIR}/syson-101.sh" setup
   "${SCRIPT_DIR}/pcbjam-102.sh" setup
+  "${SCRIPT_DIR}/pi-103.sh" setup
   "${SCRIPT_DIR}/nginx-100.sh" setup
   "${SCRIPT_DIR}/emailserver-vhost.sh" deploy
 }
@@ -63,17 +66,19 @@ case "${ACTION}" in
   setup) setup_all ;;
   status) run_status ;;
   teardown)
-    confirm "Destroy LXCs ${SYSON_VMID}, ${PCBJAM_VMID}, and ${NGINX_VMID}? Data inside them will be lost." \
+    confirm "Destroy LXCs ${SYSON_VMID}, ${PCBJAM_VMID}, ${PI_VMID}, and ${NGINX_VMID}? Container data will be lost; Pi host data is preserved." \
       || { warn "teardown cancelled"; exit 0; }
     "${SCRIPT_DIR}/syson-101.sh" teardown --yes
     "${SCRIPT_DIR}/pcbjam-102.sh" teardown --yes
+    "${SCRIPT_DIR}/pi-103.sh" teardown --yes
     "${SCRIPT_DIR}/nginx-100.sh" teardown --yes
     ;;
   recreate)
-    confirm "Recreate LXCs ${SYSON_VMID}, ${PCBJAM_VMID}, and ${NGINX_VMID} from scratch? Data inside them will be lost." \
+    confirm "Recreate LXCs ${SYSON_VMID}, ${PCBJAM_VMID}, ${PI_VMID}, and ${NGINX_VMID}? Container data will be lost; Pi host data is preserved." \
       || { warn "recreate cancelled"; exit 0; }
     "${SCRIPT_DIR}/syson-101.sh" recreate --yes
     "${SCRIPT_DIR}/pcbjam-102.sh" recreate --yes
+    "${SCRIPT_DIR}/pi-103.sh" recreate --yes
     "${SCRIPT_DIR}/nginx-100.sh" recreate --yes
     "${SCRIPT_DIR}/emailserver-vhost.sh" deploy
     ;;

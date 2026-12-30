@@ -24,12 +24,14 @@ emailserver nginx (box.thebellchambers.uk, MIAB host)
 LXC 100 nginx (Nix runtime: nginx 1.30.9)
    ├── /          → /var/www/dev.padstack.co.uk (PadStack Dev dashboard)
    ├── /syson/    → http://192.168.4.201:8080/ (LXC 101 on wyse2, Nix JDK 21 + PostgreSQL 15)
-   └── /pcbjam/   → http://192.168.4.202:3048/ (LXC 102 on wyse1, Nix Caddy + static build)
+   ├── /pcbjam/   → http://192.168.4.202:3048/ (LXC 102 on wyse1, Nix Caddy + static build)
+   └── /pi/       → http://192.168.4.203:8192/ (LXC 103 on wyse3, Nix Pi 1.12.0 + pi-web 0.15.9)
 ```
 
 - MIAB's nginx remains the public listener and TLS terminator. Only
   `dev.padstack.co.uk` matches the custom vhost.
-- Basic Auth is enforced at the emailserver for all HTTPS paths.
+- Basic Auth is enforced at the emailserver for all HTTPS paths, including Pi's
+  HTTP API and WebSocket. Pi Web has no separate built-in authentication.
 - ACME HTTP-01 (`/.well-known/acme-challenge/`) stays unauthenticated on port 80
   so certbot renewals work.
 - No Tailscale is used for dev apps. The old `opencode` SysON/PCBJam services
@@ -52,6 +54,8 @@ LXC 100 nginx (Nix runtime: nginx 1.30.9)
 | nginx LXC | VMID 100, `wyse1`, LAN `192.168.4.200/22`, WireGuard `10.210.55.2/30` |
 | SysON LXC | VMID 101, `wyse2`, `192.168.4.201/22` |
 | PCBJam LXC | VMID 102, `wyse1`, `192.168.4.202/22` |
+| Pi LXC | VMID 103, `wyse3`, `192.168.4.203/22`, port `8192` |
+| Pi persistent data | `wyse3:/var/lib/padstack/pi-103` → `/var/lib/pi` |
 | Dashboard source in repo | `docs/nginx/index.html`, `docs/nginx/401.html`, `docs/nginx/assets/` |
 | Proxmox lifecycle scripts | `proxmox/*.sh`, `proxmox/README.md` |
 
@@ -68,6 +72,26 @@ cd /root/padstack_dev/proxmox
 
 See `proxmox/README.md` for prerequisites, individual container commands, and
 `teardown`/`recreate`.
+
+### Pi Agent: runtime and OpenCode Go key
+
+LXC 103 runs `pi-web` as an unprivileged `pi` user with a Nix-locked Pi 1.12.0
+backend. The downstream patch in `proxmox/pi/` adds `/pi/` base-path support and
+uses the locked executable instead of downloading Pi `@latest` per session.
+Sessions and workspaces persist on `wyse3` outside the container root disk.
+
+Configure the separate OpenCode Go service-account key from `opencode`:
+
+```bash
+cd /root/padstack_dev/proxmox
+./pi-103.sh set-key
+./pi-103.sh status
+```
+
+The key is never committed. See `proxmox/README.md` for its root-only state
+paths. The default model is `opencode-go/kimi-k3.1-pro`; the UI model selector
+exposes other available Go models. Agent commands run inside LXC 103 as `pi`,
+with only `/var/lib/pi` writable; no `opencode` files or SSH keys are mounted.
 
 ### Emailserver: Basic Auth credentials
 
@@ -128,7 +152,7 @@ Key vhost properties:
 - Port 80 serves ACME challenges from MIAB's webroot and redirects everything
   else to HTTPS.
 - Port 443 has server-level `auth_basic "PadStack Dev"` and proxies every path
-  to LXC 100 `http://10.210.55.2:80`.
+  to LXC 100 `http://10.210.55.2:80`, including mapped WebSocket upgrade headers.
 - `/_padstack-auth/` exposes only static fonts/SVG for the 401 page;
   `/401.html` is internal and returned via `error_page 401 =401 /401.html`.
 - Nginx preserves the auth challenge header; do not add a second
@@ -146,8 +170,8 @@ Key vhost properties:
   peer in sync.
 
 The dashboard is a PadStack-branded responsive sidebar that lazy-loads
-`/syson/` and `/pcbjam/` in same-origin iframes, supports `#syson`/`#pcbjam`
-deep links, and preserves iframe state when switching.
+`/syson/`, `/pcbjam/`, and `/pi/` in same-origin iframes, supports
+`#syson`/`#pcbjam`/`#pi` deep links, and preserves iframe state when switching.
 
 ## Verification
 
@@ -167,13 +191,14 @@ echo | openssl s_client -connect dev.padstack.co.uk:443 \
 
 # Authenticated dashboard/apps
 read -rsp 'Basic Auth password: ' PW; echo
-for p in / /syson/ /pcbjam/ /assets/padstack-favicon.svg /syson/favicon.png; do
+for p in / /syson/ /pcbjam/ /pi/ /pi/api/sessions /assets/padstack-favicon.svg /syson/favicon.png; do
   curl -sS -u "padstack:$PW" -o /dev/null \
     -w "%{http_code} $p\n" --max-time 20 "https://dev.padstack.co.uk$p"
 done
 curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/ | grep '<title>PadStack Dev</title>'
 curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/syson/ | grep '<title>SysON</title>'
 curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/pcbjam/ | grep '<title>PCBJam'
+curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/pi/ | grep '<title>pi-web</title>'
 curl -sS -u "padstack:$PW" -X POST https://dev.padstack.co.uk/syson/api/graphql \
   -H 'Content-Type: application/json' \
   --data '{"query":"{ viewer { projects { edges { node { id name } } } } }"}'
@@ -183,7 +208,9 @@ unset PW
 Browser checks:
 
 - HTTPS prompts for Basic Auth once with realm `PadStack Dev`.
-- SysON and PCBJam load in the main window and switch via the sidebar.
+- SysON, PCBJam, and Pi Agent load in the main window and switch via the sidebar.
+- Pi can open a session, stream a response, and switch OpenCode Go models without
+  WebSocket reconnection errors.
 - All browser requests stay on `https://dev.padstack.co.uk/` (no requests to
   `opencode.dusky-paradise.ts.net` or Tailscale IPs).
 - Narrow screens show the compact icon rail; light/dark themes match
@@ -233,7 +260,7 @@ Expected MIAB baseline:
   `/_padstack-auth/padstack-mark.svg` and fonts return `200` without auth and
   `/var/www/dev-padstack-auth/assets/` is readable by nginx.
 
-### `/syson/` or `/pcbjam/` returns 502
+### `/syson/`, `/pcbjam/`, or `/pi/` returns 502
 
 ```bash
 cd /root/padstack_dev/proxmox
@@ -241,12 +268,21 @@ cd /root/padstack_dev/proxmox
 ./nginx-100.sh status
 ./syson-101.sh status
 ./pcbjam-102.sh status
+./pi-103.sh status
 ```
 
 - Check `pct exec 100 -- /opt/padstack/runtime/bin/nginx -t -c /etc/nginx/nginx.conf`.
-- Check LXC 100 can reach `192.168.4.201:8080` and `192.168.4.202:3048`.
+- Check LXC 100 can reach `192.168.4.201:8080`, `192.168.4.202:3048`, and
+  `192.168.4.203:8192`.
 - Check app LXCs allow their port from `192.168.4.200` in ufw.
 - Check `/var/log/nginx/error.log` in LXC 100.
+
+### Pi loads but cannot start a model session
+
+Run `./pi-103.sh set-key` and check `./pi-103.sh status`. Inspect
+`ssh wyse3 'pct exec 103 -- journalctl -u pi-web -n 100 --no-pager'`. A Workspace
+with an active Go subscription is required. If the UI repeatedly disconnects,
+verify WebSocket upgrade headers on both nginx layers and redeploy their scripts.
 
 ### WireGuard has no handshake
 
@@ -272,8 +308,9 @@ or configured to pass `/.well-known/acme-challenge/` through. Check
   `http://10.210.55.2:80`, then remove `/etc/nginx/.htpasswd-dev-padstack` and
   `/var/www/dev-padstack-auth`, and run `nginx -t && systemctl reload nginx`.
 - **Destroy new containers:** `cd proxmox && ./all.sh teardown --yes`. This
-  destroys LXC 100, 101, and 102; the stored WireGuard key on `opencode` and the
-  old `opencode` app data remain untouched.
+  destroys LXC 100, 101, 102, and 103; the stored WireGuard/API keys on
+  `opencode`, Pi sessions/workspaces on `wyse3`, and old `opencode` app data
+  remain untouched.
 - **Restore old apps on opencode:** `systemctl enable --now syson-postgres syson
   pcbjam` and re-add the Tailscale Serve routes with
   `tailscale serve --bg --https=443 --set-path=/syson http://127.0.0.1:8080`
