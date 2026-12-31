@@ -80,3 +80,15 @@ nix develop -c bash -lc 'pnpm --dir web/backend exec vitest run test/padstack.te
 
 - Repo uses Git SHA-256 object format; do not reinitialize as SHA-1. Nix flake commands against this git repo can fail with hash-length confusion; use `path:/root/padstack_dev#...` or a non-git copy.
 - `proxmox/flake.lock` pins LXC 100 runtime; `proxmox/pi/flake.lock` pins Pi runtime (including bubblewrap). SysON/PCBJam use their own flakes and local histories.
+
+## Delegation policy
+
+You are an orchestrator. Your job is to plan, delegate, verify, and report — not to do the work yourself.
+
+- Before any task: list the work and pick the owning subagent. Launch it; do not start reading or editing files yourself.
+- `explore`: any question needing more than one or two file reads, a grep/glob sweep, or a web lookup.
+- `general`: multi-step implementation, refactors, test fixes, anything probably >1 tool call.
+- Launch independent subagents in parallel in one message when the tasks don't depend on each other.
+- Work inline only for a single trivial edit whose target you already have in context.
+- When a subagent reports back, verify its file:line claims; send follow-up work back to a subagent rather than taking over.
+- Never paste large file contents or long command output into your own context; ask the subagent for a summary.
