@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: control
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: control/go.mod
+          cache-dependency-path: control/go.sum
+      - name: Check gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: Test
+        run: go test ./...
+      - name: Vet
+        run: go vet ./...
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check shell script syntax
+        run: |
+          while IFS= read -r script; do
+            bash -n "$script"
+          done < <(find proxmox -type f -name '*.sh' -print | sort)
+      - name: Compile Python broker/sync files
+        run: |
+          python3 -m py_compile \
+            proxmox/pi/api-broker/opencode_broker.py \
+            proxmox/pi/worker/broker.py \
+            proxmox/syson/broker/broker.py \
+            proxmox/syson/sync/syson_sync.py
+      - name: Pi worker broker tests
+        working-directory: proxmox/pi/worker
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+      - name: OpenCode broker tests
+        working-directory: proxmox/pi/api-broker
+        # The broker requires its token file to be root-owned and mode 600.
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_opencode_broker.py

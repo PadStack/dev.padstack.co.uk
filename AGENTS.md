@@ -48,7 +48,7 @@ cd /root/padstack_dev/proxmox
 
 ## Verification
 
-No CI. Focused commands:
+GitHub Actions runs the fast control and Python checks in `.github/workflows/ci.yml` on PRs, pushes to `main`, and manual dispatch; it requires no Nix, SSH, or live hosts. Focused local commands:
 
 ```bash
 # Control (Go); single test: replace ./... with -run '^TestName$' ./...
@@ -92,3 +92,20 @@ You are an orchestrator. Your job is to plan, delegate, verify, and report — n
 - Work inline only for a single trivial edit whose target you already have in context.
 - When a subagent reports back, verify its file:line claims; send follow-up work back to a subagent rather than taking over.
 - Never paste large file contents or long command output into your own context; ask the subagent for a summary.
+
+## Issue-driven development
+
+- `PadStack/dev.padstack.co.uk` is the central issue tracker and PR review repo. All open issues are eligible; triage for acceptance criteria, comment questions, and mark `needs-info`/`blocked` instead of guessing. Unless the user names an issue, pick the oldest or highest priority.
+- Pull issues with:
+
+  ```bash
+  gh issue list --repo PadStack/dev.padstack.co.uk --state open --limit 50 --json number,title,labels,assignees,createdAt,updatedAt
+  gh issue view <n> --repo PadStack/dev.padstack.co.uk --comments
+  ```
+
+- One issue → branch/worktree → PR. Branch `issue/<n>-<slug>`; assign yourself and use `in-progress`/`review`/`needs-info`/`blocked` and priority labels. PR review gate: no merge or deploy without explicit user approval; destructive recreate/teardown needs separate explicit approval.
+- Orchestrator delegates to `explore`/`general` per Delegation policy, verifies diff and tests, and uses the focused Verification commands.
+- External repos: PCBJam local/fork mapping is `origin` = `PadStack/pcbjam`, `upstream` = `PCBJam/pcbjam`. SysON upstream source fork is `PadStack/syson`; the self-host wrapper is the dedicated private repo `PadStack/syson-selfhost`. Changes to the SysON fork/submodule must update the self-host pin separately. Public forks have issues disabled; never leak private issue details into public PRs or commits.
+- Cross-repo refs: dev PR uses `Closes #N`; external PR uses `Refs PadStack/dev.padstack.co.uk#N` plus a standalone public description. The central issue closes once all linked PRs merge and verification/deploy are complete.
+- Labels: defaults `bug`/`enhancement`/`documentation` plus workflow labels `needs-info`, `blocked`, `in-progress`, `review`, `infrastructure`, and `priority:high`/`priority:normal`/`priority:low`.
+- Issue template: `.github/ISSUE_TEMPLATE/issue.yml`; PR template: `.github/PULL_REQUEST_TEMPLATE.md`; CI: `.github/workflows/ci.yml`.
