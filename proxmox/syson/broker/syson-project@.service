@@ -1,0 +1,24 @@
+[Unit]
+Description=Isolated PadStack SysON project runtime (%i)
+After=network-online.target syson-postgres.service
+Wants=network-online.target
+Requires=syson-postgres.service
+
+[Service]
+Type=simple
+User=syson
+Group=syson
+UMask=0077
+EnvironmentFile=/var/lib/syson/instances/%i.env
+ExecStart=/opt/syson/runtime/bin/java -Xms256m -Xmx1g -jar /opt/syson/app/syson-application.jar
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=143
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryAccounting=yes
+CPUAccounting=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -31,6 +31,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=/var/lib/pi
+# The legacy single-user service must not read the multi-tenant project tree.
+InaccessiblePaths=/var/lib/padstack/projects
 
 [Install]
 WantedBy=multi-user.target

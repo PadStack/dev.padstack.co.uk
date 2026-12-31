@@ -22,6 +22,7 @@
             pnpm
             git
             bash
+            bubblewrap
             coreutils
             curl
             cacert

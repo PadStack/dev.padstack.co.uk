@@ -24,8 +24,24 @@ server {
         return 301 /pi/;
     }
 
+    location /api/ {
+        proxy_pass http://192.168.4.204:8081;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-PadStack-Identity "";
+        proxy_set_header X-PadStack-Worker-Token "";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_redirect off;
+    }
+
     location /syson/ {
-        proxy_pass http://192.168.4.201:8080/;
+        proxy_pass http://192.168.4.204:8081;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -33,6 +49,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Prefix /syson;
+        proxy_set_header X-PadStack-Identity "";
+        proxy_set_header X-PadStack-Worker-Token "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $padstack_connection_upgrade;
         proxy_buffering off;
@@ -42,7 +60,7 @@ server {
     }
 
     location /pcbjam/ {
-        proxy_pass http://192.168.4.202:3048/;
+        proxy_pass http://192.168.4.204:8081;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -50,6 +68,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Prefix /pcbjam;
+        proxy_set_header X-PadStack-Identity "";
+        proxy_set_header X-PadStack-Worker-Token "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $padstack_connection_upgrade;
         proxy_buffering off;
@@ -59,7 +79,7 @@ server {
     }
 
     location /pi/ {
-        proxy_pass http://192.168.4.203:8192/;
+        proxy_pass http://192.168.4.204:8081;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -67,6 +87,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Prefix /pi;
+        proxy_set_header X-PadStack-Identity "";
+        proxy_set_header X-PadStack-Worker-Token "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $padstack_connection_upgrade;
         proxy_buffering off;

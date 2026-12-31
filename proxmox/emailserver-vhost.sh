@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy/verify the emailserver nginx vhost and themed 401 assets for dev.padstack.co.uk.
+# Deploy/verify the public TLS vhost for dev.padstack.co.uk. Per-user auth lives in the control plane.
 # Usage: emailserver-vhost.sh {deploy|status}
 
 set -euo pipefail
@@ -12,8 +12,8 @@ usage() {
 Usage: emailserver-vhost.sh <command>
 
 Commands:
-  deploy   Install the emailserver vhost and themed 401 page/assets, test and reload nginx
-  status   Check nginx config, auth challenge, and basic page availability
+  deploy   Install the public TLS vhost, test, and reload nginx
+  status   Check nginx config, session enforcement, and public login availability
 EOF
 }
 
@@ -27,16 +27,7 @@ VHOST_SRC="${PADSTACK_PROXMOX_DIR}/nginx/emailserver-zz-dev-padstack-co.uk.conf"
 
 deploy_vhost() {
   [[ -f "${VHOST_SRC}" ]] || die "missing vhost template: ${VHOST_SRC}"
-  log "Deploying themed 401 page/assets to ${EMAILSERVER_HOST}"
-  ssh_host "${EMAILSERVER_HOST}" "rm -rf /var/www/dev-padstack-auth && mkdir -p /var/www/dev-padstack-auth"
-  tar -C "${PADSTACK_REPO_DIR}/docs/nginx" -cf - 401.html assets \
-    | ssh_host "${EMAILSERVER_HOST}" "tar -xf - -C /var/www/dev-padstack-auth"
-  ssh_host "${EMAILSERVER_HOST}" "chmod 755 /var/www/dev-padstack-auth /var/www/dev-padstack-auth/assets /var/www/dev-padstack-auth/assets/fonts && find /var/www/dev-padstack-auth -type f -exec chmod 644 {} +"
-
-  ssh_host "${EMAILSERVER_HOST}" "test -r /etc/nginx/.htpasswd-dev-padstack" \
-    || die "missing /etc/nginx/.htpasswd-dev-padstack on ${EMAILSERVER_HOST}; create Basic Auth credentials first"
-
-  log "Installing emailserver nginx vhost"
+  log "Installing the public TLS vhost (per-user auth is enforced by the control plane)"
   ssh_host "${EMAILSERVER_HOST}" "cp -a /etc/nginx/conf.d/zz-dev-padstack-co.uk.conf /root/zz-dev-padstack-co.uk.conf.bak.\$(date +%Y%m%d%H%M%S) 2>/dev/null || true"
   ssh_host "${EMAILSERVER_HOST}" "cat > /etc/nginx/conf.d/zz-dev-padstack-co.uk.conf && chmod 644 /etc/nginx/conf.d/zz-dev-padstack-co.uk.conf" < "${VHOST_SRC}"
 
@@ -53,10 +44,17 @@ nginx -t
 systemctl is-active nginx
 echo "MIAB hashes:"
 sha256sum /etc/nginx/conf.d/local.conf /etc/nginx/conf.d/ssl.conf
-echo "Basic Auth challenge:"
-curl -sSI https://dev.padstack.co.uk/ | tr -d '\r' | grep -iE '^(HTTP/|www-authenticate:)'
-echo "Theme 401 assets:"
-curl -sSI https://dev.padstack.co.uk/_padstack-auth/padstack-mark.svg | tr -d '\r' | head -n 1
+echo "Public login page:"
+login_code=000
+for _ in $(seq 1 20); do
+  login_code="$(curl -sS -o /dev/null -w '%{http_code}' https://dev.padstack.co.uk/login.html || true)"
+  [[ "${login_code}" == "200" ]] && break
+  sleep 0.25
+done
+printf '%s /login.html\n' "${login_code}"
+[[ "${login_code}" == "200" ]]
+echo "Control-plane session enforcement:"
+curl -sS -o /dev/null -w '%{http_code} /api/workspace (401 expected)\n' https://dev.padstack.co.uk/api/workspace
 EOF
   return "${rc}"
 }

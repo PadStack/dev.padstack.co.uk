@@ -189,6 +189,28 @@ lxc_destroy() {
   die "LXC ${vmid} still exists on ${host} after destroy"
 }
 
+# Create shared control-plane deployment secrets once, outside Git. These are
+# consumed by LXC 104, SysON/PCBJam/Pi brokers, and service setup scripts.
+padstack_ensure_control_secrets() {
+  install -d -m 0700 "${PADSTACK_STATE_DIR}"
+  local secrets="${PADSTACK_STATE_DIR}/control-104.secrets"
+  if [[ ! -s "${secrets}" ]]; then
+    command -v openssl >/dev/null 2>&1 || die "openssl is required to generate deployment secrets"
+    (umask 077; {
+      printf 'ADMIN_EMAIL=admin@padstack.co.uk\n'
+      printf 'ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+      printf 'OTP_SECRET=%s\n' "$(openssl rand -hex 32)"
+      printf 'IDENTITY_SECRET=%s\n' "$(openssl rand -hex 32)"
+      printf 'AGENT_TOKEN=%s\n' "$(openssl rand -hex 32)"
+    } > "${secrets}")
+  fi
+  chmod 600 "${secrets}"
+  grep -q '^ADMIN_PASSWORD=.\{20,\}' "${secrets}" || die "invalid admin bootstrap secret in ${secrets}"
+  grep -q '^OTP_SECRET=.\{32,\}' "${secrets}" || die "invalid OTP secret in ${secrets}"
+  grep -q '^IDENTITY_SECRET=.\{32,\}' "${secrets}" || die "invalid identity secret in ${secrets}"
+  grep -q '^AGENT_TOKEN=.\{32,\}' "${secrets}" || die "invalid agent token in ${secrets}"
+}
+
 ensure_nix_in_lxc() {
   local host="$1" vmid="$2"
   if ssh_host "${host}" "pct exec ${vmid} -- test -x /nix/var/nix/profiles/default/bin/nix"; then

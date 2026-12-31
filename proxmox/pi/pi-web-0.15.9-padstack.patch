@@ -1,7 +1,14 @@
 diff --git a/server.ts b/server.ts
-index ac4c15c..98170a8 100644
+index ac4c15c..dbb4fe8 100644
 --- a/server.ts
 +++ b/server.ts
+@@ -1,5 +1,5 @@
+ import { createServer } from 'node:http';
+-import { randomUUID } from 'node:crypto';
++import { randomUUID, timingSafeEqual } from 'node:crypto';
+ import { createReadStream, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+ import { readdir } from 'node:fs/promises';
+ import {
 @@ -47,7 +47,9 @@ function getArg(name: string): string | undefined {
    return undefined;
  }
@@ -13,6 +20,82 @@ index ac4c15c..98170a8 100644
  const PORT = parseInt(getArg('port') || '8192', 10);
  const HOST = getArg('host') || '127.0.0.1';
  const IDLE_SESSION_TTL_MS = 60_000;
+@@ -64,6 +66,17 @@ const htmlPath = join(distDir, 'index.html');
+ const htmlCache = isDev || !existsSync(htmlPath) ? null : readFileSync(htmlPath, 'utf-8');
+ const HOME_DIR = resolve(homedir() || '/');
+ const SESSION_ROOT = resolve(join(HOME_DIR, '.pi', 'agent', 'sessions'));
++const WORKSPACE_DIR = resolve(process.env.PI_WORKSPACE || HOME_DIR);
++const ACCESS_TOKEN = process.env.PI_WEB_ACCESS_TOKEN || '';
++
++function hasValidAccessToken(req: IncomingMessage): boolean {
++  if (!ACCESS_TOKEN) return true;
++  const supplied = req.headers['x-padstack-worker-token'];
++  if (typeof supplied !== 'string') return false;
++  const expected = Buffer.from(ACCESS_TOKEN);
++  const candidate = Buffer.from(supplied);
++  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
++}
+ 
+ type FolderEntry = { name: string; path: string };
+ 
+@@ -78,8 +91,8 @@ async function listFolders(cwdQuery?: string | null): Promise<{
+   folders: FolderEntry[];
+   error?: string;
+ }> {
+-  const requested = cwdQuery ? resolve(cwdQuery) : HOME_DIR;
+-  const cwd = isWithinRoot(requested, HOME_DIR) ? requested : HOME_DIR;
++  const requested = cwdQuery ? resolve(cwdQuery) : WORKSPACE_DIR;
++  const cwd = isWithinRoot(requested, WORKSPACE_DIR) ? requested : WORKSPACE_DIR;
+ 
+   try {
+     const entries = await readdir(cwd, { withFileTypes: true });
+@@ -88,11 +101,11 @@ async function listFolders(cwdQuery?: string | null): Promise<{
+       .map((entry) => ({ name: entry.name, path: join(cwd, entry.name) }))
+       .sort((a, b) => a.name.localeCompare(b.name));
+ 
+-    return { cwd, root: HOME_DIR, folders };
++    return { cwd, root: WORKSPACE_DIR, folders };
+   } catch (err) {
+     return {
+       cwd,
+-      root: HOME_DIR,
++      root: WORKSPACE_DIR,
+       folders: [],
+       error: `unable to read ${cwd}: ${String(err)}`,
+     };
+@@ -140,6 +153,10 @@ function resolveSessionPath(cwd: string, filename: string): string | null {
+ }
+ 
+ const server = createServer((req, res) => {
++  if (!hasValidAccessToken(req)) {
++    respondJson(res, 401, { error: 'unauthorized' });
++    return;
++  }
+   if (!URL.canParse(req.url ?? '', 'http://localhost')) {
+     res.writeHead(400, { 'Content-Type': 'text/plain' });
+     res.end('bad request');
+@@ -267,7 +284,8 @@ function isSameOrigin(req: IncomingMessage): boolean {
+ 
+ const wss = new WebSocketServer({
+   server,
+-  verifyClient: ({ req }: { req: IncomingMessage }) => isSameOrigin(req),
++  verifyClient: ({ req }: { req: IncomingMessage }) =>
++    isSameOrigin(req) && hasValidAccessToken(req),
+ });
+ 
+ type ManagedRpcSession = {
+@@ -504,8 +522,9 @@ wss.on('connection', (ws: WebSocket) => {
+     if (!msg || typeof msg !== 'object') return;
+ 
+     if (msg.type === 'start_session') {
+-      const cwd =
+-        typeof msg.cwd === 'string' && msg.cwd.trim().length > 0 ? resolve(msg.cwd) : HOME_DIR;
++      const requestedCwd =
++        typeof msg.cwd === 'string' && msg.cwd.trim().length > 0 ? resolve(msg.cwd) : WORKSPACE_DIR;
++      const cwd = isWithinRoot(requestedCwd, WORKSPACE_DIR) ? requestedCwd : WORKSPACE_DIR;
+       const sessionFile =
+         typeof msg.sessionFile === 'string' && msg.sessionFile.length > 0
+           ? basename(msg.sessionFile)
 diff --git a/src/App.tsx b/src/App.tsx
 index 65e57da..e638c10 100644
 --- a/src/App.tsx
@@ -114,6 +197,78 @@ index 9bc9558..b5baf83 100644
      'Courier New', monospace !important;
    font-size: 14px !important;
  }
+diff --git a/test/server.test.mjs b/test/server.test.mjs
+index 638627c..210d22c 100644
+--- a/test/server.test.mjs
++++ b/test/server.test.mjs
+@@ -19,14 +19,20 @@ function getFreePort() {
+   });
+ }
+ 
+-async function startServer(t) {
++async function startServer(t, accessToken = '', workspace = '') {
+   const port = await getFreePort();
+   const home = mkdtempSync(join(tmpdir(), 'pi-web-test-'));
+   const fakeNpx = join(home, 'npx');
+   writeFileSync(fakeNpx, '#!/bin/sh\ncat > /dev/null\n');
+   chmodSync(fakeNpx, 0o755);
+   const proc = spawn(process.execPath, [serverPath, '--port', String(port)], {
+-    env: { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}` },
++    env: {
++      ...process.env,
++      HOME: home,
++      PATH: `${home}:${process.env.PATH}`,
++      PI_WEB_ACCESS_TOKEN: accessToken,
++      PI_WORKSPACE: workspace,
++    },
+     stdio: ['ignore', 'pipe', 'pipe'],
+   });
+   t.after(() => proc.kill());
+@@ -50,6 +56,20 @@ function get(port, path, headers = {}) {
+   });
+ }
+ 
++function getJson(port, path) {
++  return new Promise((resolve, reject) => {
++    const req = request({ host: '127.0.0.1', port, path }, (res) => {
++      let body = '';
++      res.on('data', (chunk) => {
++        body += chunk;
++      });
++      res.on('end', () => resolve(JSON.parse(body)));
++    });
++    req.on('error', reject);
++    req.end();
++  });
++}
++
+ function sendWs(port, payloads) {
+   return new Promise((resolve, reject) => {
+     const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+@@ -103,3 +123,23 @@ test('rejects websocket connections from other origins', async (t) => {
+   assert.equal(await openWs(port, { Origin: `http://127.0.0.1:${port}` }), 'open');
+   assert.equal(await openWs(port, {}), 'open');
+ });
++
++test('uses and confines the folder browser to the selected workspace', async (t) => {
++  const workspace = mkdtempSync(join(tmpdir(), 'pi-web-workspace-'));
++  const { port } = await startServer(t, '', workspace);
++  const folders = await getJson(port, `/api/folders?cwd=${encodeURIComponent('/tmp')}`);
++  assert.equal(folders.cwd, workspace);
++  assert.equal(folders.root, workspace);
++});
++
++test('requires the per-worker access token for HTTP and WebSockets', async (t) => {
++  const { port } = await startServer(t, 'worker-secret');
++  assert.equal(await get(port, '/api/folders'), 401);
++  assert.equal(await get(port, '/api/folders', { 'X-PadStack-Worker-Token': 'wrong' }), 401);
++  assert.equal(
++    await get(port, '/api/folders', { 'X-PadStack-Worker-Token': 'worker-secret' }),
++    200,
++  );
++  assert.equal(await openWs(port, {}), 401);
++  assert.equal(await openWs(port, { 'X-PadStack-Worker-Token': 'worker-secret' }), 'open');
++});
 diff --git a/vite.config.ts b/vite.config.ts
 index adcec03..eb604de 100644
 --- a/vite.config.ts

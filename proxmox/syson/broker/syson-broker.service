@@ -1,0 +1,28 @@
+[Unit]
+Description=PadStack isolated SysON project broker
+After=network-online.target syson-postgres.service
+Wants=network-online.target
+Requires=syson-postgres.service
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+EnvironmentFile=/opt/padstack/syson-broker/broker.env
+ExecStart=/usr/bin/python3 /opt/padstack/syson-broker/broker.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+# The root broker intentionally uses runuser to drop to syson-pg for local psql.
+# NoNewPrivileges would reject that setuid transition.
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

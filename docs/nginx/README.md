@@ -1,41 +1,43 @@
 # PadStack Dev — `dev.padstack.co.uk`
 
-This documents the public entrypoint and PadStack-branded dashboard for
-`https://dev.padstack.co.uk/`, plus how it connects to the scripted Proxmox
-containers that run SysON and PCBJam.
-
-Container creation, teardown, and regeneration are documented in
+Public TLS entrypoint, PadStack-branded login/dashboard/admin UI, per-user
+project authentication, and proxying to isolated application workspaces.
+Container lifecycle and persistent storage are documented in
 [`proxmox/README.md`](../../proxmox/README.md).
 
 ## Architecture
 
 ```text
 Internet browser (no Tailscale client required)
-   │  HTTPS 443 (IPv4 + IPv6), HTTP Basic Auth
+   │  HTTPS 443 (IPv4 + IPv6)
    ▼
-emailserver nginx (box.thebellchambers.uk, MIAB host)
-   │  TLS termination (Let's Encrypt) + auth_basic + themed 401
+emailserver nginx (MIAB host)
+   │  TLS termination (Let's Encrypt), ACME HTTP-01 unauthenticated
+   │  Public vhost has NO Basic Auth
    │  proxy_pass http://10.210.55.2:80
-   │
-   │  WireGuard wg0, UDP 51820
-   │  emailserver: 10.210.55.1/30
-   │  LXC 100:     10.210.55.2/30  (LAN 192.168.4.200 on wyse1)
+   │  WireGuard wg0: 10.210.55.1/30 <-> 10.210.55.2/30, UDP 51820
    ▼
-LXC 100 nginx (Nix runtime: nginx 1.30.9)
-   ├── /          → /var/www/dev.padstack.co.uk (PadStack Dev dashboard)
-   ├── /syson/    → http://192.168.4.201:8080/ (LXC 101 on wyse2, Nix JDK 21 + PostgreSQL 15)
-   ├── /pcbjam/   → http://192.168.4.202:3048/ (LXC 102 on wyse1, Nix Caddy + static build)
-   └── /pi/       → http://192.168.4.203:8192/ (LXC 103 on wyse3, Nix Pi 1.12.0 + pi-web 0.15.9)
+LXC 100 nginx (wyse1, 192.168.4.200, Nix nginx 1.30.9)
+   ├── /             PadStack dashboard/login/admin static pages
+   ├── /api/         control plane API (session auth)
+   ├── /syson/       control proxy -> selected project isolated SysON runtime
+   ├── /pcbjam/      control proxy -> PCBJam Caddy + signed project identity
+   └── /pi/          control proxy -> authenticated per-user Pi worker
+                          │
+                          ▼
+               Control plane LXC 104 (wyse4, 192.168.4.204:8081)
+               users, OTP, sessions, admin, projects, memberships,
+               app routing, runtime brokers, SysML sync status/conflicts
 ```
 
-- MIAB's nginx remains the public listener and TLS terminator. Only
-  `dev.padstack.co.uk` matches the custom vhost.
-- Basic Auth is enforced at the emailserver for all HTTPS paths, including Pi's
-  HTTP API and WebSocket. Pi Web has no separate built-in authentication.
-- ACME HTTP-01 (`/.well-known/acme-challenge/`) stays unauthenticated on port 80
-  so certbot renewals work.
-- No Tailscale is used for dev apps. The old `opencode` SysON/PCBJam services
-  and Tailscale Serve routes were retired; nothing was migrated.
+- MIAB's nginx remains public listener/TLS terminator; only
+  `dev.padstack.co.uk` matches the custom vhost. MIAB-managed
+  `local.conf`/`ssl.conf` are never edited.
+- LXC 100 strips `/syson/`, `/pcbjam/`, `/pi/` before forwarding to control;
+  control strips again before the app/broker upstream. Both nginx layers map
+  WebSocket upgrade headers. Keep `absolute_redirect off`.
+- No Tailscale is used for dev apps. Old `opencode` SysON/PCBJam services and
+  Tailscale routes remain retired; old local data was not migrated.
 
 ## Current deployment reference
 
@@ -44,79 +46,107 @@ LXC 100 nginx (Nix runtime: nginx 1.30.9)
 | Public domain | `dev.padstack.co.uk` |
 | Public IPv4 / IPv6 | `109.237.27.210` / `2a01:7e00::f03c:95ff:fe9d:4dc6` |
 | MIAB primary hostname | `box.thebellchambers.uk` |
-| MIAB managed nginx files | `/etc/nginx/conf.d/local.conf`, `/etc/nginx/conf.d/ssl.conf` (never edited) |
+| MIAB managed nginx files | `/etc/nginx/conf.d/local.conf`, `/etc/nginx/conf.d/ssl.conf` (never edit) |
 | Custom emailserver vhost | `/etc/nginx/conf.d/zz-dev-padstack-co.uk.conf` |
 | MIAB ACME webroot | `/home/user-data/ssl/lets_encrypt/webroot` |
-| Dedicated cert | `/etc/letsencrypt/live/dev.padstack.co.uk/` (renew via `certbot.timer`) |
-| Basic Auth user | `padstack` (password generated at deployment; not in Git) |
-| Basic Auth file | `/etc/nginx/.htpasswd-dev-padstack` (mode `640`, `root:www-data`) |
-| Themed 401 page | `/var/www/dev-padstack-auth/401.html`; public assets at `/_padstack-auth/` |
-| nginx LXC | VMID 100, `wyse1`, LAN `192.168.4.200/22`, WireGuard `10.210.55.2/30` |
-| SysON LXC | VMID 101, `wyse2`, `192.168.4.201/22` |
-| PCBJam LXC | VMID 102, `wyse1`, `192.168.4.202/22` |
-| Pi LXC | VMID 103, `wyse3`, `192.168.4.203/22`, port `8192` |
-| Pi persistent data | `wyse3:/var/lib/padstack/pi-103` → `/var/lib/pi` |
-| Dashboard source in repo | `docs/nginx/index.html`, `docs/nginx/401.html`, `docs/nginx/assets/` |
-| Proxmox lifecycle scripts | `proxmox/*.sh`, `proxmox/README.md` |
+| Dedicated cert | `/etc/letsencrypt/live/dev.padstack.co.uk/` (`certbot.timer`) |
+| Public auth | Per-user control session cookie (`__Host-padstack_session`) |
+| Legacy Basic Auth htpasswd | `/etc/nginx/.htpasswd-dev-padstack` remains unused; preserve but do not re-enable |
+| nginx LXC | 100, `wyse1`, LAN `192.168.4.200/22`, WireGuard `10.210.55.2/30` |
+| SysON LXC | 101, `wyse2`, `192.168.4.201/22`, persistent `/var/lib/padstack/syson-101` |
+| PCBJam LXC | 102, `wyse1`, `192.168.4.202/22`, SMB project mount `/var/lib/pcbjam/projects` |
+| Pi LXC | 103, `wyse3`, `192.168.4.203/22`, persistent Pi/worker mounts |
+| Control LXC | 104, `wyse4`, `192.168.4.204/22`, port `8081` |
+| Shared Samba LXC | existing 109 on `PROXMOX`, `192.168.4.14`; dedicated share `padstack-dev` |
+| Canonical projects | `/MediaPool/padstack-dev/projects/<project-uuid>/` |
+| Dashboard/UI source | `docs/nginx/{index,login,admin,401}.html`, `docs/nginx/assets/` |
+| Control source | `/root/padstack_dev/control/` |
+| Proxmox lifecycle | `proxmox/*.sh` |
+
+## Identity and registration
+
+- Initial administrator: `admin@padstack.co.uk`. Bootstrap password is generated
+  once into root-only `/var/lib/padstack-proxmox/control-104.secrets`; it is not
+  in Git. Rotate via the normal account flow/maintenance as needed.
+- Allowed registration domains default to exact `padstack.co.uk` and
+  `thebellchambers.co.uk`; no implicit subdomain matching. Individual email
+  exceptions are managed in `/admin.html`.
+- Registration is default-deny. Requests for unapproved addresses get the same
+  generic `202` as accepted requests and no email is sent.
+- OTP mail is sent through MIAB SMTP submission (`box.thebellchambers.uk:587`,
+  STARTTLS) using mailbox `padstack-dev@padstack.co.uk`. `admin@padstack.co.uk`
+  is an existing-admin-forwarded alias with permitted sender
+  `padstack-dev@padstack.co.uk`; MIAB rejects `admin@` as a direct mailbox.
+  The service password is stored only at
+  `/var/lib/padstack-proxmox/miab-admin-padstack.credentials` (mode `600`).
+- Passwords use Argon2id; verification/reset OTPs are six-digit, HMAC-hashed,
+  expire, are single-use, attempt-limited, and send-rate-limited.
+- Sessions are opaque 256-bit tokens stored hashed in SQLite; cookies are
+  `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/`, absolute expiry. Mutating
+  APIs require `Content-Type: application/json`, `X-PadStack-JSON: 1`, and an
+  allowed exact `Origin`. Logout/suspension/reset revoke sessions.
+- Admin UI manages allowed domains/emails and user status/admin role. Owners
+  share projects with existing active users by email; roles are owner/editor.
+  Admins do not automatically gain access to private projects.
+- `proxmox/pi/check-pi-web.sh` runs the full upstream Pi Web check on
+  `opencode`; Wyse 5070 `oxlint`/`oxfmt` binaries SIGILL, so containers run the
+  portable build/typecheck/Node tests.
+
+## Projects and application workspaces
+
+After login, the sidebar lists projects the user belongs to. Creating a project
+creates an immutable UUID directory on SMB with `KiCad/`, `Model/`, `Assets/`,
+`README.md`, and an initial `.kicad_pro`. Rename changes metadata only.
+Archive stops runtimes/clears selections and records a seven-day purge
+retention date; restore is explicit. No automatic deletion or backup job runs.
+
+Selecting a project prepares isolated contexts and routes all apps on the same
+origin through control:
+
+- **PCBJam:** `/pcbjam/padstack/projects/<uuid>/` loads the remote-API editor;
+  `pcbjam-backend` serves/updates `<uuid>/KiCad`. Control mints a short-lived
+  HS256 JWT (`X-PadStack-Identity`) with user, project, role. Backend checks
+  every request, stable revisions, atomic writes, `409` conflicts, path/symlink
+  containment, and external-edit detection (e.g. Pi changes). Browser-local
+  IndexedDB project fallback is disabled.
+- **SysON:** deep-links to `/syson/projects/<native-sys-on-id>/edit`. Each
+  project has a separate PostgreSQL database/role and on-demand runtime on
+  `192.168.4.201:8100-8104`; only members of that project can route to it.
+  Runtime databases, broker port/native-project map, and credentials persist
+  under `/var/lib/padstack/syson-101`. The legacy `syson.service` on `8080`
+  remains installed but is not used by public routing.
+- **Pi:** `/pi/` proxies to one isolated worker per user. Each worker sees only
+  its selected project at `/workspace` and its private persistent `/home/pi`;
+  other projects and user homes are masked by bwrap. The real OpenCode Go key
+  stays outside sandboxes; a loopback broker at `127.0.0.1:8194` injects it
+  after validating a per-worker token. Up to five workers (`8200:8204`) exist.
+- **Two-way model sync:** `Model/*.sysml` files synchronize with SysON textual
+  documents via SysON snapshots and `saveTextualDraft`. Local-only changes
+  import; remote-only changes export atomically; same-file changes preserve
+  local/remote/base conflict copies and pause that project. Sidebar/dialog
+  shows Pending/Synced/Conflict/Error and offers Keep local, Keep SysON, or
+  Save merged text. Diagrams/representations stay in SysON PostgreSQL.
+
+Existing model sync state is under
+`wyse4:/var/lib/padstack/control-104/state/syson-sync/<project-uuid>/`. SMB is
+primary storage, not a backup. No Hetzner/offsite backup is configured yet.
 
 ## Replication
 
-The Proxmox containers and their Nix runtimes are created by the scripts in
-`proxmox/`:
-
 ```bash
 cd /root/padstack_dev/proxmox
-./all.sh setup
+./all.sh setup       # Samba -> control -> SysON -> PCBJam -> Pi -> nginx -> emailserver
 ./all.sh status
 ```
 
-See `proxmox/README.md` for prerequisites, individual container commands, and
-`teardown`/`recreate`.
-
-### Pi Agent: runtime and OpenCode Go key
-
-LXC 103 runs `pi-web` as an unprivileged `pi` user with a Nix-locked Pi 1.12.0
-backend. The downstream patch in `proxmox/pi/` adds `/pi/` base-path support and
-uses the locked executable instead of downloading Pi `@latest` per session.
-Sessions and workspaces persist on `wyse3` outside the container root disk.
-
-Configure the separate OpenCode Go service-account key from `opencode`:
-
-```bash
-cd /root/padstack_dev/proxmox
-./pi-103.sh set-key
-./pi-103.sh status
-```
-
-The key is never committed. See `proxmox/README.md` for its root-only state
-paths. The default model is `opencode-go/kimi-k3.1-pro`; the UI model selector
-exposes other available Go models. Agent commands run inside LXC 103 as `pi`,
-with only `/var/lib/pi` writable; no `opencode` files or SSH keys are mounted.
-
-### Emailserver: Basic Auth credentials
-
-Create the credential file once on the emailserver (or rotate it later):
-
-```bash
-ssh emailserver
-PASSWORD="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)"
-hash="$(printf '%s\n' "$PASSWORD" | openssl passwd -apr1 -stdin)"
-umask 027
-printf 'padstack:%s\n' "$hash" > /etc/nginx/.htpasswd-dev-padstack
-chown root:www-data /etc/nginx/.htpasswd-dev-padstack
-chmod 640 /etc/nginx/.htpasswd-dev-padstack
-printf 'Save this Basic Auth password for user padstack: %s\n' "$PASSWORD"
-unset PASSWORD hash
-```
-
-Only the `apr1` hash is stored; the plaintext is never committed or placed in
-the webroot. Rotate by regenerating the file and running
-`nginx -t && systemctl reload nginx`.
+The full setup is idempotent. `samba-padstack.sh setup` creates only the new
+ZFS dataset/share/mount and encrypted CIFS mounts; no personal share is edited
+and it has no teardown command. See [`proxmox/README.md`](../../proxmox/README.md)
+for individual lifecycle commands.
 
 ### Emailserver: Let's Encrypt certificate
 
-MIAB installs `certbot`; its default `/etc/letsencrypt` state is separate from
-MIAB's `/home/user-data/ssl/lets_encrypt`. Issue the dedicated certificate once:
+MIAB installs `certbot`, separate from MIAB's `/home/user-data/ssl/lets_encrypt`:
 
 ```bash
 ssh emailserver
@@ -131,9 +161,7 @@ systemctl is-active certbot.timer
 certbot renew --dry-run --no-random-sleep-on-renew
 ```
 
-### Emailserver: deploy vhost + themed 401 assets
-
-From `opencode`:
+### Emailserver: public vhost
 
 ```bash
 cd /root/padstack_dev/proxmox
@@ -141,45 +169,30 @@ cd /root/padstack_dev/proxmox
 ./emailserver-vhost.sh status
 ```
 
-This installs `proxmox/nginx/emailserver-zz-dev-padstack-co.uk.conf` to
-`/etc/nginx/conf.d/zz-dev-padstack-co.uk.conf`, copies `401.html` and assets to
-`/var/www/dev-padstack-auth`, backs up any previous vhost, runs `nginx -t`, and
-reloads nginx. It requires `/etc/nginx/.htpasswd-dev-padstack` to exist and does
-not modify MIAB-managed files.
-
-Key vhost properties:
-
-- Port 80 serves ACME challenges from MIAB's webroot and redirects everything
-  else to HTTPS.
-- Port 443 has server-level `auth_basic "PadStack Dev"` and proxies every path
-  to LXC 100 `http://10.210.55.2:80`, including mapped WebSocket upgrade headers.
-- `/_padstack-auth/` exposes only static fonts/SVG for the 401 page;
-  `/401.html` is internal and returned via `error_page 401 =401 /401.html`.
-- Nginx preserves the auth challenge header; do not add a second
-  `WWW-Authenticate` header in the 401 location.
+Installs `/etc/nginx/conf.d/zz-dev-padstack-co.uk.conf`, backs up the previous
+custom vhost, tests/reloads nginx, and verifies MIAB hashes/public login/session
+enforcement. It does not touch `local.conf` or `ssl.conf`.
 
 ### Dashboard and app proxying (LXC 100)
 
-`nginx-100.sh` deploys:
-
-- `docs/nginx/index.html` + `assets/` → `/var/www/dev.padstack.co.uk/`
-- `proxmox/nginx/nginx.conf`, `dev.padstack.co.uk`, `nginx.service`,
-  `wg-quick@.service` from the Nix runtime `/opt/padstack/runtime`
-- WireGuard `/etc/wireguard/wg0.conf`, preserving the private key in
-  `/var/lib/padstack-proxmox/nginx-100-wg.key` and keeping the emailserver
-  peer in sync.
-
-The dashboard is a PadStack-branded responsive sidebar that lazy-loads
-`/syson/`, `/pcbjam/`, and `/pi/` in same-origin iframes, supports
-`#syson`/`#pcbjam`/`#pi` deep links, and preserves iframe state when switching.
+`nginx-100.sh` deploys `index.html`, `login.html`, `admin.html`, and `assets/`
+to `/var/www/dev.padstack.co.uk/`, plus Nix nginx/WireGuard config and WireGuard
+peer sync. Public/static pages are served directly; `/api/`, `/syson/`,
+`/pcbjam/`, and `/pi/` go to control LXC 104 `192.168.4.204:8081`. nginx clears
+client-supplied identity/worker headers before proxying.
 
 ## Verification
 
-From an external machine (no Tailscale client needed):
+Unauthenticated public checks:
 
 ```bash
-# Unauthenticated: 401 + Basic Auth challenge
-curl -sSI https://dev.padstack.co.uk/ | grep -iE '^(HTTP/|www-authenticate:)'
+# Public login/dashboard; no Basic Auth challenge
+curl -sSI https://dev.padstack.co.uk/login.html | grep -iE '^(HTTP/|www-authenticate:)'
+
+# Session-protected API/apps return 401 JSON
+for p in /api/workspace /syson/ /pcbjam/ /pi/; do
+  curl -sS -o /dev/null -w "%{http_code} $p\n" --max-time 20 "https://dev.padstack.co.uk$p"
+done
 
 # HTTP redirect / ACME
 curl -sSI http://dev.padstack.co.uk/ | grep -Ei '^(HTTP/|location:)'
@@ -188,135 +201,78 @@ curl -sSI http://dev.padstack.co.uk/ | grep -Ei '^(HTTP/|location:)'
 echo | openssl s_client -connect dev.padstack.co.uk:443 \
   -servername dev.padstack.co.uk 2>/dev/null \
   | openssl x509 -noout -subject -issuer -ext subjectAltName -dates
-
-# Authenticated dashboard/apps
-read -rsp 'Basic Auth password: ' PW; echo
-for p in / /syson/ /pcbjam/ /pi/ /pi/api/sessions /assets/padstack-favicon.svg /syson/favicon.png; do
-  curl -sS -u "padstack:$PW" -o /dev/null \
-    -w "%{http_code} $p\n" --max-time 20 "https://dev.padstack.co.uk$p"
-done
-curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/ | grep '<title>PadStack Dev</title>'
-curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/syson/ | grep '<title>SysON</title>'
-curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/pcbjam/ | grep '<title>PCBJam'
-curl -sS -u "padstack:$PW" https://dev.padstack.co.uk/pi/ | grep '<title>pi-web</title>'
-curl -sS -u "padstack:$PW" -X POST https://dev.padstack.co.uk/syson/api/graphql \
-  -H 'Content-Type: application/json' \
-  --data '{"query":"{ viewer { projects { edges { node { id name } } } } }"}'
-unset PW
 ```
 
-Browser checks:
+For authenticated API/UI checks, sign in at `https://dev.padstack.co.uk/login.html`
+with the admin password from `/var/lib/padstack-proxmox/control-104.secrets` on
+`opencode`. Browser checks should cover:
 
-- HTTPS prompts for Basic Auth once with realm `PadStack Dev`.
-- SysON, PCBJam, and Pi Agent load in the main window and switch via the sidebar.
-- Pi can open a session, stream a response, and switch OpenCode Go models without
-  WebSocket reconnection errors.
-- All browser requests stay on `https://dev.padstack.co.uk/` (no requests to
-  `opencode.dusky-paradise.ts.net` or Tailscale IPs).
-- Narrow screens show the compact icon rail; light/dark themes match
-  `padstack.co.uk`.
-- Cancelling auth shows the PadStack-themed 401 page.
+- Unauthenticated dashboard redirects to `/login.html`; apps/API deny.
+- Registration/OTP verification through real MIAB mail; private project API
+  and PCBJam API deny non-members; owner can share/revoke existing accounts.
+- Registration/verification, admin allowlist add/remove, project create/rename/
+  archive/restore, and membership controls.
+- PCBJam lists a project, saves a KiCad file, keeps stable revisions, returns
+  `409` on stale saves, and detects external edits.
+- SysON selected project opens separate native runtime; WebSocket stays same
+  origin; model local/remote edits sync; simultaneous same-file edits show
+  conflict and resolve.
+- Pi `/pi/` WebSocket/API require worker token through control, show only
+  selected project at `/workspace`, do not expose external URLs, and stop when
+  membership is revoked.
+- No browser page errors or requests outside `dev.padstack.co.uk`.
+- Persistence across full `pi-103.sh`, `syson-101.sh`, and `control-104.sh`
+  recreate/reboot (sessions/workspaces, native SysON project, admin session).
 
-Container status, WireGuard, MIAB, and certbot checks:
+Container/MIAB checks:
 
 ```bash
 cd /root/padstack_dev/proxmox
 ./all.sh status
-
 ssh emailserver 'bash -s' <<'EOF'
 nginx -t
 systemctl is-active nginx mailinabox postfix dovecot nsd wg-quick@wg0 ufw certbot.timer
 sha256sum /etc/nginx/conf.d/local.conf /etc/nginx/conf.d/ssl.conf
-ufw status | grep 51820
-for u in https://box.thebellchambers.uk/admin/ https://thebellchambers.uk/ \
-         https://padstack.co.uk/ https://www.padstack.co.uk/ \
-         https://differentialengineering.co.uk/; do
+for u in https://box.thebellchambers.uk/admin/ https://thebellchambers.uk/ https://padstack.co.uk/ https://www.padstack.co.uk/ https://differentialengineering.co.uk/; do
   curl -sk -o /dev/null -w '%{http_code} %{url_effective}\n' --max-time 10 "$u"
 done
+timeout 90 certbot renew --dry-run --no-random-sleep-on-renew 2>&1 | tail -n 8
 EOF
 ```
 
-Expected MIAB baseline:
-
-- `local.conf` SHA256 `2554fd3b18e48cd16488e112e0efccf5dcadad7d0d4739a35f50b9fabcb07072`
-- `ssl.conf` SHA256 `90e6168feffb52137644711e047897b062d6acb46961d6670be99dc083955f7b`
-- `https://box.thebellchambers.uk/admin/` → `200`
-- `https://thebellchambers.uk/` → `200`
-- `https://padstack.co.uk/` → `200`
-- `https://www.padstack.co.uk/` → `301`
-- `https://differentialengineering.co.uk/` → `403` (pre-existing baseline)
-
 ## Troubleshooting
 
-### 401 / auth loop
+### Login/401 loop
 
-- Check `/etc/nginx/.htpasswd-dev-padstack` exists, mode `640 root:www-data`,
-  and contains an `apr1` hash generated by `openssl passwd -apr1`.
-- Check unauthenticated response has exactly one
-  `WWW-Authenticate: Basic realm="PadStack Dev"` header.
-- Browsers cache Basic Auth per origin; close/reopen or clear site credentials
-  after rotating the password.
-- If the themed 401 page is unstyled, verify
-  `/_padstack-auth/padstack-mark.svg` and fonts return `200` without auth and
-  `/var/www/dev-padstack-auth/assets/` is readable by nginx.
+Check control service/health, that `PADSTACK_ORIGINS=https://dev.padstack.co.uk`
+and Secure cookies are correct, and system clock. `curl` without a session must
+see `401` for `/api/workspace`; `/login.html` must be `200`. Use browser devtools
+to confirm `__Host-padstack_session` is sent to same-origin API/app requests.
 
-### `/syson/`, `/pcbjam/`, or `/pi/` returns 502
+### Project selection fails or app returns 502
 
-```bash
-cd /root/padstack_dev/proxmox
-./all.sh status
-./nginx-100.sh status
-./syson-101.sh status
-./pcbjam-102.sh status
-./pi-103.sh status
-```
+`./all.sh status` should show brokers active. `./syson-101.sh status` must show
+`syson-broker=active`; `./pi-103.sh status` must show brokers active and worker
+broker health. Check `journalctl -u padstack-control`, `syson-broker`,
+`padstack-pi-worker-broker`, and the relevant upstream systemd journal.
 
-- Check `pct exec 100 -- /opt/padstack/runtime/bin/nginx -t -c /etc/nginx/nginx.conf`.
-- Check LXC 100 can reach `192.168.4.201:8080`, `192.168.4.202:3048`, and
-  `192.168.4.203:8192`.
-- Check app LXCs allow their port from `192.168.4.200` in ufw.
-- Check `/var/log/nginx/error.log` in LXC 100.
+### Model sync conflict/error
 
-### Pi loads but cannot start a model session
+GET `/api/projects/<uuid>/sync` (with session) reports state/message. Conflict
+copies are under
+`wyse4:/var/lib/padstack/control-104/state/syson-sync/<uuid>/conflicts/`.
+Resolve from the project dialog. Check `journalctl -u syson-sync` and confirm
+the project SysON runtime is active/reachable; a first startup can take ~90s.
 
-Run `./pi-103.sh set-key` and check `./pi-103.sh status`. Inspect
-`ssh wyse3 'pct exec 103 -- journalctl -u pi-web -n 100 --no-pager'`. A Workspace
-with an active Go subscription is required. If the UI repeatedly disconnects,
-verify WebSocket upgrade headers on both nginx layers and redeploy their scripts.
+### Pi loads but cannot send to a model
 
-### WireGuard has no handshake
+Verify both Pi brokers and OpenCode key: `./pi-103.sh status`; update key with
+`./pi-103.sh set-key`; check worker token config only exists in persistent
+`/var/lib/pi-workers`, never in Git. pi-web returns 401/502 if the worker token
+or runtime is unavailable.
 
-```bash
-ssh emailserver 'wg show; systemctl is-active wg-quick@wg0; ufw status | grep 51820'
-ssh wyse1 'pct exec 100 -- bash -lc "/opt/padstack/runtime/bin/wg show; ip -4 addr show wg0; systemctl is-active wg-quick@wg0 nginx"'
-```
+### WireGuard / ACME failures
 
-Rerun `./nginx-100.sh setup` to resync the emailserver peer key from LXC 100.
-
-### Certbot validation fails
-
-Check A/AAAA DNS points to the emailserver and test an ACME challenge over IPv4
-and IPv6 from the emailserver. Cloudflare proxying must be disabled for HTTP-01
-or configured to pass `/.well-known/acme-challenge/` through. Check
-`/var/log/letsencrypt/letsencrypt.log`.
-
-## Rollback
-
-- **Disable Basic Auth / app proxy only:** restore the previous vhost backup from
-  `/root/zz-dev-padstack-co.uk.conf.bak.*` or replace
-  `/etc/nginx/conf.d/zz-dev-padstack-co.uk.conf` with a dashboard-only proxy to
-  `http://10.210.55.2:80`, then remove `/etc/nginx/.htpasswd-dev-padstack` and
-  `/var/www/dev-padstack-auth`, and run `nginx -t && systemctl reload nginx`.
-- **Destroy new containers:** `cd proxmox && ./all.sh teardown --yes`. This
-  destroys LXC 100, 101, 102, and 103; the stored WireGuard/API keys on
-  `opencode`, Pi sessions/workspaces on `wyse3`, and old `opencode` app data
-  remain untouched.
-- **Restore old apps on opencode:** `systemctl enable --now syson-postgres syson
-  pcbjam` and re-add the Tailscale Serve routes with
-  `tailscale serve --bg --https=443 --set-path=/syson http://127.0.0.1:8080`
-  and `--set-path=/pcbjam http://127.0.0.1:3048`.
-- **Full public endpoint rollback (emailserver):** remove the custom vhost, delete
-  `/var/www/dev-padstack-auth` and `/etc/nginx/.htpasswd-dev-padstack`, run
-  `nginx -t && systemctl reload nginx`, and optionally
-  `certbot delete --cert-name dev.padstack.co.uk`. MIAB managed files were never
-  edited.
+`./nginx-100.sh status` prints wg peer handshake; `./nginx-100.sh setup` syncs
+peer key. Keep port 80 ACME location unauthenticated; check certbot dry-run and
+`/home/user-data/ssl/lets_encrypt/webroot`.

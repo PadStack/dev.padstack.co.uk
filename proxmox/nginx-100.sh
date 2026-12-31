@@ -137,7 +137,7 @@ sync_nginx_files() {
   ssh_host "${NGINX_HOST}" "pct exec ${NGINX_VMID} -- mkdir -p /root/padstack-proxmox /var/www/dev.padstack.co.uk"
   tar -C "${PADSTACK_PROXMOX_DIR}" -cf - flake.nix flake.lock nginx \
     | ssh_host "${NGINX_HOST}" "pct exec ${NGINX_VMID} -- tar -xf - -C /root/padstack-proxmox"
-  tar -C "${PADSTACK_REPO_DIR}/docs/nginx" -cf - index.html assets \
+  tar -C "${PADSTACK_REPO_DIR}/docs/nginx" -cf - index.html login.html admin.html assets \
     | ssh_host "${NGINX_HOST}" "pct exec ${NGINX_VMID} -- tar -xf - -C /var/www/dev.padstack.co.uk"
 }
 
@@ -338,13 +338,9 @@ set -euo pipefail
 curl -fsS --max-time 5 -H 'Host: dev.padstack.co.uk' http://10.210.55.2/ | grep -q '<title>PadStack Dev</title>'
 echo "dashboard: HTTP 200 (inside LXC)"
 for app in syson pcbjam pi; do
-  body="$(curl -fsS --max-time 10 -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/")"
-  case "${app}" in
-    syson) grep -q '<title>SysON</title>' <<<"${body}" ;;
-    pcbjam) grep -q '<title>PCBJam' <<<"${body}" ;;
-    pi) grep -q '<title>pi-web</title>' <<<"${body}" ;;
-  esac
-  echo "/${app}/: HTTP 200 (via LXC 100)"
+  code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/")"
+  [[ "${code}" == "401" ]] || { echo "/${app}/ expected unauthenticated 401, got ${code}" >&2; exit 1; }
+  echo "/${app}/: HTTP 401 without a PadStack session (via LXC 100)"
 done
 EOF
   return "${rc}"

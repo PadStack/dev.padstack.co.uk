@@ -12,11 +12,11 @@ usage() {
 Usage: pi-103.sh <command> [--yes]
 
 Commands:
-  setup      Create/start LXC 103 and deploy the locked Pi + pi-web runtime
-  status     Show container/service/model-key/HTTP status
-  set-key    Prompt for the OpenCode Go key, store it outside Git, and restart Pi
-  teardown   Destroy LXC 103 but preserve sessions/workspaces on the Proxmox host
-  recreate   Recreate the runtime while preserving sessions/workspaces
+  setup      Create/start LXC 103 and deploy legacy Pi Web plus isolated worker brokers
+  status     Show container/services/mounts/model-key/HTTP status
+  set-key    Prompt for the OpenCode Go key, store it outside Git, and restart Pi services
+  teardown   Destroy LXC 103 but preserve legacy and multi-user worker data on wyse3
+  recreate   Recreate the runtime while preserving both persistent data trees
 
 Options:
   --yes, -y  Do not prompt for destructive actions
@@ -41,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   fi
 done
 
-require_cmd ssh tar ping python3
+require_cmd ssh tar ping python3 openssl
 padstack_ssh_init
 
 PI_API_KEY_FILE="${PADSTACK_STATE_DIR}/pi-103-opencode-api-key"
@@ -63,7 +63,10 @@ store_api_key() {
 }
 
 ensure_pi_lxc() {
-  ssh_host "${PI_HOST}" "install -d -m 0700 -o 100000 -g 100000 ${PI_HOST_DATA_DIR}"
+  ssh_host "${PI_HOST}" "install -d -m 0700 -o 100000 -g 100000 '${PI_HOST_DATA_DIR}'"
+  ssh_host "${PI_HOST}" "test -d '${SAMBA_MOUNT_ROOT}/projects'" \
+    || die "PadStack SMB project mount is missing on ${PI_HOST}; run ./samba-padstack.sh setup first"
+  ssh_host "${PI_HOST}" "install -d -m 0711 -o 100000 -g 100000 '${PI_WORKER_HOST_DATA_DIR}'"
   if ! lxc_exists "${PI_HOST}" "${PI_VMID}"; then
     lxc_create "${PI_HOST}" "${PI_VMID}" "${PI_HOSTNAME}" "${PI_IP}" \
       "${PI_CORES}" "${PI_MEMORY}" "${PI_SWAP}" "${PI_DISK_GB}" 0
@@ -77,12 +80,41 @@ ensure_pi_lxc() {
   if [[ -z "${mount}" ]]; then
     log "Mounting persistent Pi sessions/workspaces from ${PI_HOST}:${PI_HOST_DATA_DIR}"
     ssh_host "${PI_HOST}" "pct stop ${PI_VMID} >/dev/null 2>&1 || true"
-    ssh_host "${PI_HOST}" "pct set ${PI_VMID} --mp0 ${expected}"
+    ssh_host "${PI_HOST}" "pct set ${PI_VMID} --mp0 '${expected}'"
     ssh_host "${PI_HOST}" "pct start ${PI_VMID}"
     wait_for_lxc "${PI_HOST}" "${PI_VMID}"
   elif [[ "${mount}" != "${expected}"* ]]; then
     die "unexpected mp0 on LXC ${PI_VMID}: ${mount}; expected ${expected}"
   fi
+
+  expected="${PI_WORKER_HOST_DATA_DIR},mp=/var/lib/pi-workers"
+  mount="$(ssh_host "${PI_HOST}" "pct config ${PI_VMID} | sed -n 's/^mp1: //p'")"
+  if [[ -z "${mount}" ]]; then
+    log "Mounting persistent multi-user Pi workers from ${PI_HOST}:${PI_WORKER_HOST_DATA_DIR}"
+    ssh_host "${PI_HOST}" "pct stop ${PI_VMID} >/dev/null 2>&1 || true"
+    ssh_host "${PI_HOST}" "pct set ${PI_VMID} --mp1 '${expected}'"
+    ssh_host "${PI_HOST}" "pct start ${PI_VMID}"
+    wait_for_lxc "${PI_HOST}" "${PI_VMID}"
+  elif [[ "${mount}" != "${expected}"* ]]; then
+    die "unexpected mp1 on LXC ${PI_VMID}: ${mount}; expected ${expected}"
+  fi
+
+  expected="${SAMBA_MOUNT_ROOT}/projects,mp=/var/lib/padstack/projects"
+  mount="$(ssh_host "${PI_HOST}" "pct config ${PI_VMID} | sed -n 's/^mp2: //p'")"
+  if [[ -z "${mount}" ]]; then
+    log "Mounting isolated project tree read source at /var/lib/padstack/projects"
+    ssh_host "${PI_HOST}" "pct stop ${PI_VMID} >/dev/null 2>&1 || true"
+    ssh_host "${PI_HOST}" "pct set ${PI_VMID} --mp2 '${expected}'"
+    ssh_host "${PI_HOST}" "pct start ${PI_VMID}"
+    wait_for_lxc "${PI_HOST}" "${PI_VMID}"
+  elif [[ "${mount}" != "${expected}"* ]]; then
+    die "unexpected mp2 on LXC ${PI_VMID}: ${mount}; expected ${expected}"
+  fi
+
+  ssh_host "${PI_HOST}" "pct exec ${PI_VMID} -- test -d /var/lib/pi-workers" \
+    || die "multi-user Pi persistent mount is not live"
+  ssh_host "${PI_HOST}" "pct exec ${PI_VMID} -- test -d /var/lib/padstack/projects" \
+    || die "Pi project source mount is not live"
 }
 
 sync_pi_files() {
@@ -114,15 +146,27 @@ sync_api_key() {
   fi
 }
 
+sync_pi_broker_token() {
+  padstack_ensure_control_secrets
+  local token
+  token="$(sed -n 's/^AGENT_TOKEN=//p' "${PADSTACK_STATE_DIR}/control-104.secrets")"
+  [[ -n "${token}" ]] || die "missing AGENT_TOKEN in control secrets"
+  printf 'PADSTACK_AGENT_TOKEN=%s\n' "${token}" \
+    | ssh_host "${PI_HOST}" "pct exec ${PI_VMID} -- bash -c 'install -d -m 0755 /opt/padstack/pi-worker; umask 077; cat > /opt/padstack/pi-worker/broker.env; chmod 600 /opt/padstack/pi-worker/broker.env'"
+  unset token
+}
+
 configure_firewall() {
   if ssh_host "${PI_HOST}" "pct exec ${PI_VMID} -- bash -c 'command -v ufw >/dev/null 2>&1'"; then
-    log "Configuring ufw on LXC ${PI_VMID} (allow ${PI_PORT}/tcp only from LXC 100 ${NGINX_IP})"
-    pct_script "${PI_HOST}" "${PI_VMID}" "${NGINX_IP}" "${PI_PORT}" <<'EOF'
+    log "Configuring ufw on LXC ${PI_VMID} (legacy Pi from LXC 100; workers/brokers from control ${CONTROL_IP})"
+    pct_script "${PI_HOST}" "${PI_VMID}" "${NGINX_IP}" "${PI_PORT}" "${CONTROL_IP}" <<'EOF'
 set -euo pipefail
-ALLOW_IP="$1"; PORT="$2"
+ALLOW_IP="$1"; PORT="$2"; CONTROL_IP="$3"
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 ufw allow from "${ALLOW_IP}" to any port "${PORT}" proto tcp >/dev/null
+ufw allow from "${CONTROL_IP}" to any port 8193 proto tcp >/dev/null
+ufw allow from "${CONTROL_IP}" to any port 8200:8204 proto tcp >/dev/null
 ufw --force enable >/dev/null
 EOF
   else
@@ -135,6 +179,7 @@ setup_pi() {
   ensure_nix_in_lxc "${PI_HOST}" "${PI_VMID}"
   sync_pi_files
   sync_api_key
+  sync_pi_broker_token
 
   log "Building and deploying Pi 1.12.0 and pi-web ${PI_WEB_VERSION} in LXC ${PI_VMID}"
   pct_script "${PI_HOST}" "${PI_VMID}" \
@@ -190,6 +235,8 @@ rm -rf /opt/padstack/pi-web.old
 if ! id -u pi >/dev/null 2>&1; then
   useradd --home-dir /var/lib/pi --shell /bin/bash pi
 fi
+# Mount points used inside each unprivileged bubblewrap worker namespace.
+install -d -m 0755 /workspace /home/pi
 install -d -m 0700 -o pi -g pi /var/lib/pi /var/lib/pi/workspaces /var/lib/pi/.pi /var/lib/pi/.pi/agent
 if [[ ! -s /var/lib/pi/.pi/agent/settings.json ]]; then
   printf '{\n  "defaultProvider": "opencode-go",\n  "defaultModel": "%s"\n}\n' "${DEFAULT_MODEL}" \
@@ -228,6 +275,19 @@ if [[ "${READY}" -ne 1 ]]; then
 fi
 curl -fsS --max-time 5 "http://${PI_IP}:${PI_PORT}/" | grep -q 'src="/pi/assets/'
 curl -fsS --max-time 5 "http://${PI_IP}:${PI_PORT}/api/sessions" >/dev/null
+
+# Install/deploy the isolated multi-user Pi brokers without starting workers.
+bash /root/padstack-pi/worker/install.sh >/dev/null
+bash /root/padstack-pi/api-broker/install.sh >/dev/null
+systemctl enable padstack-pi-worker-broker.service >/dev/null 2>&1 || true
+systemctl restart padstack-pi-worker-broker.service opencode-broker.service
+for _ in $(seq 1 20); do
+  if curl -fsS --max-time 2 "http://${PI_IP}:8193/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+curl -fsS --max-time 3 "http://${PI_IP}:8193/health" >/dev/null
 printf 'Pi runtime: '; /opt/padstack/pi-runtime/bin/pi --version
 EOF
   configure_firewall
@@ -244,7 +304,10 @@ status_pi() {
   pct_script "${PI_HOST}" "${PI_VMID}" "${PI_IP}" "${PI_PORT}" <<'EOF'
 set -u
 PI_IP="$1"; PI_PORT="$2"
-printf 'service: pi-web=%s\n' "$(systemctl is-active pi-web 2>/dev/null || true)"
+printf 'services: pi-web=%s worker-broker=%s opencode-broker=%s\n' \
+  "$(systemctl is-active pi-web 2>/dev/null || true)" \
+  "$(systemctl is-active padstack-pi-worker-broker 2>/dev/null || true)" \
+  "$(systemctl is-active opencode-broker 2>/dev/null || true)"
 printf 'Pi runtime: '; /opt/padstack/pi-runtime/bin/pi --version 2>/dev/null || echo unavailable
 if grep -q '^OPENCODE_API_KEY=.\+' /etc/padstack/pi/opencode.env 2>/dev/null; then
   echo 'OpenCode Go key: configured'
@@ -252,6 +315,11 @@ else
   echo 'OpenCode Go key: NOT configured'
 fi
 printf 'persistent mount: '; awk '$2 == "/var/lib/pi" {print $1 " -> " $2}' /proc/mounts
+printf 'worker mount: '; awk '$2 == "/var/lib/pi-workers" {print $1 " -> " $2}' /proc/mounts
+printf 'project mount: '; awk '$2 == "/var/lib/padstack/projects" {print $1 " -> " $2}' /proc/mounts
+printf 'worker broker: '; curl -fsS --max-time 5 "http://${PI_IP}:8193/health" 2>/dev/null || { echo 'unavailable'; exit 1; }
+printf '\n'
+systemctl is-active --quiet padstack-pi-worker-broker opencode-broker
 body="$(curl -fsS --max-time 10 "http://${PI_IP}:${PI_PORT}/" 2>/dev/null || true)"
 if grep -q '<title>pi-web</title>' <<<"${body}" && grep -q 'src="/pi/assets/' <<<"${body}"; then
   printf 'HTTP 200 http://%s:%s/ (checked inside LXC)\n' "${PI_IP}" "${PI_PORT}"
@@ -271,14 +339,14 @@ set_key() {
   unset key
   sync_api_key
   pct_script "${PI_HOST}" "${PI_VMID}" <<'EOF'
-systemctl restart pi-web.service
+systemctl restart pi-web.service opencode-broker.service
 EOF
   log "OpenCode Go key installed without writing it to the repository"
   status_pi
 }
 
 teardown_pi() {
-  confirm "Destroy LXC ${PI_VMID} (${PI_HOSTNAME}) on ${PI_HOST}? Sessions/workspaces on ${PI_HOST_DATA_DIR} will be preserved." \
+  confirm "Destroy LXC ${PI_VMID} (${PI_HOSTNAME}) on ${PI_HOST}? Persistent data on ${PI_HOST}:${PI_HOST_DATA_DIR} and ${PI_WORKER_HOST_DATA_DIR} is preserved." \
     || { warn "teardown cancelled"; return 0; }
   lxc_destroy "${PI_HOST}" "${PI_VMID}"
 }
@@ -289,7 +357,7 @@ case "${ACTION}" in
   set-key) set_key ;;
   teardown) teardown_pi ;;
   recreate)
-    confirm "Destroy and recreate LXC ${PI_VMID} (${PI_HOSTNAME}) on ${PI_HOST}? Runtime data will be replaced; sessions/workspaces will be preserved." \
+    confirm "Destroy and recreate LXC ${PI_VMID} (${PI_HOSTNAME}) on ${PI_HOST}? Legacy and multi-user Pi sessions/workspaces are preserved on wyse3." \
       || { warn "recreate cancelled"; exit 0; }
     lxc_destroy "${PI_HOST}" "${PI_VMID}"
     setup_pi

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+  <title>Administration — PadStack Dev</title><link rel="icon" href="/assets/padstack-favicon.svg" type="image/svg+xml">
+  <style>
+    @font-face{font-family:'Roboto Mono';src:url('/assets/fonts/roboto-mono-latin.woff2') format('woff2');font-display:swap}
+    :root{--bg:#F4F7F2;--panel:#fff;--text:#15231B;--muted:#5D6C61;--line:#CED9CF;--accent:#255B38;--accent2:#E2EEE3;--danger:#A22B2B}
+    @media(prefers-color-scheme:dark){:root{--bg:#0B110D;--panel:#121B15;--text:#E9F1E9;--muted:#A1B1A5;--line:#2C3C31;--accent:#8AC49A;--accent2:#1C3524;--danger:#FF9898}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 'Roboto Mono',monospace}header{display:flex;align-items:center;gap:12px;padding:20px 28px;border-bottom:1px solid var(--line);background:var(--panel)}header img{width:30px;height:30px}header strong{font-size:17px}nav{margin-left:auto;display:flex;gap:16px}nav a{color:var(--accent)}
+    main{max-width:1180px;margin:0 auto;padding:26px}h1{font-size:22px}h2{font-size:16px;margin:0 0 14px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:20px}.wide{grid-column:1/-1}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row.between{justify-content:space-between}.muted{color:var(--muted)}
+    input,select{padding:10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text);font:inherit;min-width:0}input{flex:1}button{padding:9px 12px;border:1px solid var(--line);border-radius:7px;background:var(--accent2);color:var(--text);font:600 12px 'Roboto Mono',monospace;cursor:pointer}button.primary{background:var(--accent);color:var(--panel);border-color:var(--accent)}button.danger{color:var(--danger)}button:disabled{opacity:.45;cursor:not-allowed}
+    table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px 8px;border-bottom:1px solid var(--line);vertical-align:middle}th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}.pill{display:inline-block;padding:3px 7px;border-radius:10px;background:var(--accent2);font-size:11px}.notice{padding:10px 12px;border-radius:8px;background:var(--accent2);margin-bottom:16px}.error{color:var(--danger)}.hidden{display:none!important}
+    @media(max-width:760px){.grid{grid-template-columns:1fr}main{padding:16px}header{padding:16px}table{display:block;overflow-x:auto}.card{padding:15px}}
+  </style>
+</head>
+<body>
+<header><img src="/assets/padstack-mark.svg" alt=""><strong>PadStack Dev · Administration</strong><nav><a href="/">Workspace</a><a href="#" id="logout">Sign out</a></nav></header>
+<main>
+  <h1>Access control</h1><p class="muted">Registration remains closed except for the domains and individual accounts below.</p>
+  <div id="notice" class="notice hidden" role="status"></div>
+  <div class="grid">
+    <section class="card"><h2>Allowed domains</h2><form class="row" id="domainForm"><input id="domain" placeholder="example.co.uk" pattern="[A-Za-z0-9.-]+" required><button class="primary">Allow domain</button></form><div id="domains"></div></section>
+    <section class="card"><h2>Individual email exceptions</h2><form class="row" id="emailForm"><input id="email" type="email" placeholder="person@example.net" required><button class="primary">Allow email</button></form><div id="emails"></div></section>
+    <section class="card wide"><div class="row between"><h2>Users</h2><button id="refresh">Refresh</button></div><div style="overflow-x:auto"><table><thead><tr><th>Email</th><th>Status</th><th>Role</th><th>Created</th><th>Actions</th></tr></thead><tbody id="users"></tbody></table></div></section>
+  </div>
+</main>
+<script>
+(() => {
+  const $=id=>document.getElementById(id);let current=null;
+  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function notify(text,error=false){$('notice').textContent=text;$('notice').classList.remove('hidden');$('notice').classList.toggle('error',error)}
+  async function api(path,method='GET',body){
+    const options={method,headers:{}};if(method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-PadStack-JSON']='1';options.body=JSON.stringify(body===undefined?{}:body)}
+    const response=await fetch(path,options);if(response.status===401){location.href='/login.html?next='+encodeURIComponent('/admin.html');throw new Error('Authentication required')}
+    if(response.status===204)return null;let data={};try{data=await response.json()}catch{}if(!response.ok)throw new Error(data.error||`Request failed (${response.status})`);return data;
+  }
+  function ruleRows(items,type){return items.map(value=>`<div class="row between" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${esc(value)}</span><button class="danger" data-remove="${esc(value)}" data-type="${type}">Remove</button></div>`).join('')||'<p class="muted">No entries</p>'}
+  async function loadRules(){const [domains,emails]=await Promise.all([api('/api/admin/allow/domains'),api('/api/admin/allow/emails')]);$('domains').innerHTML=ruleRows(domains.domains,'domains');$('emails').innerHTML=ruleRows(emails.emails,'emails')}
+  async function loadUsers(){const data=await api('/api/admin/users');$('users').innerHTML=data.users.map(user=>`<tr><td>${esc(user.email)}</td><td><span class="pill">${esc(user.status)}</span></td><td>${user.admin?'Administrator':'User'}</td><td>${esc(new Date(user.created_at).toLocaleDateString())}</td><td><div class="row"><button data-user="${user.id}" data-action="status" data-value="${user.status==='active'?'suspended':'active'}">${user.status==='active'?'Suspend':'Activate'}</button><button data-user="${user.id}" data-action="admin" data-value="${!user.admin}" ${user.id===current.id&&user.admin?'disabled':''}>${user.admin?'Remove admin':'Make admin'}</button></div></td></tr>`).join('')}
+  async function load(){await loadRules();await loadUsers()}
+  $('domainForm').addEventListener('submit',async event=>{event.preventDefault();try{await api('/api/admin/allow/domains','POST',{domain:$('domain').value});$('domain').value='';await loadRules();notify('Domain allowed')}catch(error){notify(error.message,true)}});
+  $('emailForm').addEventListener('submit',async event=>{event.preventDefault();try{await api('/api/admin/allow/emails','POST',{email:$('email').value});$('email').value='';await loadRules();notify('Email allowed')}catch(error){notify(error.message,true)}});
+  document.addEventListener('click',async event=>{const button=event.target.closest('button');if(!button)return;
+    try{if(button.dataset.remove){await api(`/api/admin/allow/${button.dataset.type}/${encodeURIComponent(button.dataset.remove)}`,'DELETE');await loadRules();notify('Allowlist entry removed')}
+      if(button.dataset.user){const body=button.dataset.action==='status'?{status:button.dataset.value}:{admin:button.dataset.value==='true'};await api('/api/admin/users/'+button.dataset.user,'PATCH',body);await loadUsers();notify('User updated')}
+    }catch(error){notify(error.message,true)}});
+  $('refresh').addEventListener('click',()=>load().catch(error=>notify(error.message,true)));
+  $('logout').addEventListener('click',async event=>{event.preventDefault();await api('/api/auth/logout','POST',{});location.href='/login.html'});
+  api('/api/auth/me').then(async me=>{current=me;if(!current.admin){document.querySelector('main').innerHTML='<div class="card"><h1>Administrator access required</h1><p><a href="/">Return to workspace</a></p></div>';return}await load()}).catch(error=>notify(error.message,true));
+})();
+</script>
+</body>
+</html>

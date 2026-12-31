@@ -1,0 +1,27 @@
+[Unit]
+Description=PadStack isolated Pi Web worker (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+UMask=0077
+# Per-worker token only; the real OpenCode key stays in the loopback broker.
+EnvironmentFile=/var/lib/pi-workers/.units/%i.env
+Environment=HOME=/home/pi
+Environment=PATH=/opt/padstack/pi-runtime/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PI_WEB_PI_COMMAND=/opt/padstack/pi-runtime/bin/pi
+Environment=PI_WORKSPACE=/workspace
+WorkingDirectory=/
+ExecStart=/opt/padstack/pi-worker/start-worker.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

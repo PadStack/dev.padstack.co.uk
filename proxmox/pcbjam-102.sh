@@ -12,10 +12,10 @@ usage() {
 Usage: pcbjam-102.sh <command> [--yes]
 
 Commands:
-  setup      Create/start LXC 102 and build/deploy PCBJam with Nix
-  status     Show container/service/HTTP status
-  teardown   Stop and destroy LXC 102
-  recreate   Destroy LXC 102, then run setup from scratch
+  setup      Create/start LXC 102, mount SMB projects, deploy PCBJam + backend
+  status     Show container/service/HTTP/mount status
+  teardown   Destroy LXC 102 (project files on SMB are preserved)
+  recreate   Recreate LXC 102 while preserving SMB project files
 
 Options:
   --yes, -y  Do not prompt for destructive actions
@@ -36,8 +36,27 @@ while [[ $# -gt 0 ]]; do
   fi
 done
 
-require_cmd ssh tar ping
+require_cmd ssh tar ping openssl
 padstack_ssh_init
+
+ensure_pcbjam_storage() {
+  ssh_host "${PCBJAM_HOST}" "test -d '${SAMBA_MOUNT_ROOT}/projects'" \
+    || die "PadStack SMB project mount is missing on ${PCBJAM_HOST}; run ./samba-padstack.sh setup first"
+  local expected mount
+  expected="${SAMBA_MOUNT_ROOT}/projects,mp=/var/lib/pcbjam/projects"
+  mount="$(ssh_host "${PCBJAM_HOST}" "pct config ${PCBJAM_VMID} | sed -n 's/^mp0: //p'")"
+  if [[ -z "${mount}" ]]; then
+    log "Attaching canonical project storage to LXC ${PCBJAM_VMID}"
+    ssh_host "${PCBJAM_HOST}" "pct stop ${PCBJAM_VMID} >/dev/null 2>&1 || true"
+    ssh_host "${PCBJAM_HOST}" "pct set ${PCBJAM_VMID} --mp0 '${expected}'"
+    ssh_host "${PCBJAM_HOST}" "pct start ${PCBJAM_VMID}"
+    wait_for_lxc "${PCBJAM_HOST}" "${PCBJAM_VMID}"
+  elif [[ "${mount}" != "${expected}"* ]]; then
+    die "unexpected mp0 on LXC ${PCBJAM_VMID}: ${mount}; expected ${expected}"
+  fi
+  ssh_host "${PCBJAM_HOST}" "pct exec ${PCBJAM_VMID} -- test -d /var/lib/pcbjam/projects" \
+    || die "PCBJam project mount is not live"
+}
 
 ensure_pcbjam_lxc() {
   if ! lxc_exists "${PCBJAM_HOST}" "${PCBJAM_VMID}"; then
@@ -46,6 +65,17 @@ ensure_pcbjam_lxc() {
   else
     lxc_ensure_running "${PCBJAM_HOST}" "${PCBJAM_VMID}"
   fi
+  ensure_pcbjam_storage
+}
+
+sync_pcbjam_identity_secret() {
+  padstack_ensure_control_secrets
+  local secret
+  secret="$(sed -n 's/^IDENTITY_SECRET=//p' "${PADSTACK_STATE_DIR}/control-104.secrets")"
+  [[ -n "${secret}" ]] || die "missing IDENTITY_SECRET in control secrets"
+  printf 'PADSTACK_IDENTITY_SECRET=%s\n' "${secret}" \
+    | ssh_host "${PCBJAM_HOST}" "pct exec ${PCBJAM_VMID} -- bash -c 'install -d -m 0755 /var/lib/pcbjam; umask 077; cat > /var/lib/pcbjam/padstack-backend.env; chmod 600 /var/lib/pcbjam/padstack-backend.env; chown root:root /var/lib/pcbjam/padstack-backend.env'"
+  unset secret
 }
 
 sync_pcbjam_source() {
@@ -73,13 +103,14 @@ EOF
 
 configure_firewall() {
   if ssh_host "${PCBJAM_HOST}" "pct exec ${PCBJAM_VMID} -- bash -c 'command -v ufw >/dev/null 2>&1'"; then
-    log "Configuring ufw on LXC ${PCBJAM_VMID} (allow ${PCBJAM_PORT}/tcp only from LXC 100 ${NGINX_IP})"
-    pct_script "${PCBJAM_HOST}" "${PCBJAM_VMID}" "${NGINX_IP}" "${PCBJAM_PORT}" <<'EOF'
+    log "Configuring ufw on LXC ${PCBJAM_VMID} (allow ${PCBJAM_PORT}/tcp from LXC 100 and control ${CONTROL_IP})"
+    pct_script "${PCBJAM_HOST}" "${PCBJAM_VMID}" "${NGINX_IP}" "${PCBJAM_PORT}" "${CONTROL_IP}" <<'EOF'
 set -euo pipefail
-ALLOW_IP="$1"; PORT="$2"
+ALLOW_IP="$1"; PORT="$2"; CONTROL_IP="$3"
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 ufw allow from "${ALLOW_IP}" to any port "${PORT}" proto tcp >/dev/null
+ufw allow from "${CONTROL_IP}" to any port "${PORT}" proto tcp >/dev/null
 ufw --force enable >/dev/null
 EOF
   else
@@ -91,6 +122,7 @@ setup_pcbjam() {
   ensure_pcbjam_lxc
   ensure_nix_in_lxc "${PCBJAM_HOST}" "${PCBJAM_VMID}"
   sync_pcbjam_source
+  sync_pcbjam_identity_secret
   log "Building and deploying PCBJam in LXC ${PCBJAM_VMID} with Nix"
   pct_script "${PCBJAM_HOST}" "${PCBJAM_VMID}" "${PCBJAM_IP}" "${PCBJAM_PORT}" <<'EOF'
 set -euo pipefail
@@ -138,7 +170,11 @@ status_pcbjam() {
   pct_script "${PCBJAM_HOST}" "${PCBJAM_VMID}" "${PCBJAM_IP}" "${PCBJAM_PORT}" <<'EOF'
 set -u
 PCBJAM_IP="$1"; PCBJAM_PORT="$2"
-printf 'service: pcbjam=%s\n' "$(systemctl is-active pcbjam 2>/dev/null || true)"
+printf 'services: pcbjam=%s pcbjam-backend=%s\n' \
+  "$(systemctl is-active pcbjam 2>/dev/null || true)" \
+  "$(systemctl is-active pcbjam-backend 2>/dev/null || true)"
+printf 'project mount: '; awk '$2 == "/var/lib/pcbjam/projects" {print $1 " -> " $2}' /proc/mounts
+systemctl is-active --quiet pcbjam-backend
 body="$(curl -fsS --max-time 10 "http://127.0.0.1:${PCBJAM_PORT}/" 2>/dev/null || true)"
 if grep -q '<title>PCBJam' <<<"${body}"; then
   printf 'HTTP 200 http://%s:%s/ (checked inside LXC)\n' "${PCBJAM_IP}" "${PCBJAM_PORT}"
@@ -150,7 +186,7 @@ EOF
 }
 
 teardown_pcbjam() {
-  confirm "Destroy LXC ${PCBJAM_VMID} (${PCBJAM_HOSTNAME}) on ${PCBJAM_HOST} and its PCBJam deployment?" \
+  confirm "Destroy LXC ${PCBJAM_VMID} (${PCBJAM_HOSTNAME}) on ${PCBJAM_HOST}? Project files on SMB are preserved." \
     || { warn "teardown cancelled"; return 0; }
   lxc_destroy "${PCBJAM_HOST}" "${PCBJAM_VMID}"
 }
@@ -160,7 +196,7 @@ case "${ACTION}" in
   status) status_pcbjam ;;
   teardown) teardown_pcbjam ;;
   recreate)
-    confirm "Destroy and recreate LXC ${PCBJAM_VMID} (${PCBJAM_HOSTNAME}) on ${PCBJAM_HOST}? Data in the LXC will be lost." \
+    confirm "Destroy and recreate LXC ${PCBJAM_VMID} (${PCBJAM_HOSTNAME}) on ${PCBJAM_HOST}? SMB project files are preserved; local user libraries are recreated." \
       || { warn "recreate cancelled"; exit 0; }
     lxc_destroy "${PCBJAM_HOST}" "${PCBJAM_VMID}"
     setup_pcbjam
