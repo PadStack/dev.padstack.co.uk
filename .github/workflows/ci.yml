@@ -18,7 +18,7 @@ jobs:
         working-directory: control
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: control/go.mod
           cache-dependency-path: control/go.sum
@@ -50,4 +50,5 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
       - name: OpenCode broker tests
         working-directory: proxmox/pi/api-broker
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_opencode_broker.py
+        # The broker requires its token file to be root-owned and mode 600.
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_opencode_broker.py
