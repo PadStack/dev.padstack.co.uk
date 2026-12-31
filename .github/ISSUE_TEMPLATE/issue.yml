@@ -1,0 +1,59 @@
+name: Issue
+description: Track a PadStack dev change, bug, or improvement
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **No secrets, credentials, tokens, private keys, or private logs.** Redact sensitive values before submitting.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal/context
+      description: What problem are we solving, and why does it matter?
+      placeholder: Describe the current behavior, desired outcome, and relevant context.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: Concrete, verifiable outcomes that define when this issue is complete.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope/non-goals
+      description: Optional. What is in scope, and what is explicitly out of scope?
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Tests, commands, and live/browser checks that will prove the change works.
+      placeholder: Include focused local commands and any required live verification.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment-impact
+    attributes:
+      label: Deployment impact
+      description: Selecting an option does not authorize deployment; rollout still requires explicit user approval after merge. Destructive recreate/teardown requires separate explicit confirmation.
+      options:
+        - None — code/PR only
+        - Normal ./all.sh setup after merge
+        - Destructive recreate/teardown requested (requires separate explicit confirmation)
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies-risks
+    attributes:
+      label: Dependencies/risks
+      description: Optional. Known dependencies, blockers, risks, or follow-up work.
+  - type: markdown
+    attributes:
+      value: |
+        > **Reminder:** Do not include secrets, credentials, API keys, private keys, or private logs in this issue or its comments.
