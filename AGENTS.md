@@ -5,14 +5,14 @@
 - `proxmox/README.md` (containers, storage, runtime services, secrets)
 - `docs/nginx/README.md` (public TLS/auth flow, workspaces, verification)
 - `control/README.md` and `proxmox/pi/worker/README.md` (API/runtime internals)
-- This git repo is `/root/padstack_dev`. SysON and PCBJam source is external at `/root/SysON` and `/root/PCBJam`; read `/root/PCBJam/CLAUDE.md` and `/root/SysON/README.md` before editing them. Those source changes are not tracked here.
+- Repo is `/root/padstack_dev`. External source is `/root/PCBJam` (read `CLAUDE.md`) and `/root/SysON` (read `README.md`; selfhost wrapper whose `syson/` submodule tracks `PadStack/syson`). Changes there are not tracked here.
 
 ## Architecture and invariants
 
-- Public flow: browser → `emailserver` MIAB nginx (TLS/ACME, **no Basic Auth**) → WireGuard `10.210.55.1`↔`10.210.55.2` → LXC 100 nginx (`wyse1`, `192.168.4.200`) → control LXC 104 (`wyse4`, `192.168.4.204:8081`). Control checks user sessions/membership and routes to PCBJam 102 (`wyse1`, `.202:3048`), isolated SysON runtimes 101 (`wyse2`, `.201:8100-8104`), and isolated Pi workers 103 (`wyse3`, `.203:8200-8204`).
-- LXC 100 forwards `/api/`, `/syson/`, `/pcbjam/`, `/pi/` unchanged to control and clears client-supplied trusted headers; control strips app prefixes when proxying to upstreams. Keep `absolute_redirect off`; mapped WebSocket headers are required at both nginx layers.
-- Control enforces private project membership; admins do **not** bypass project ACLs. PCBJam requests get a signed `X-PadStack-Identity`; Pi gets only the selected worker token. Never let client-supplied trusted headers reach upstreams.
-- Canonical projects live only on encrypted SMB3 `PROXMOX:/MediaPool/padstack-dev` (100 GiB quota), host-mounted at `/var/lib/padstack/smb/projects` on wyse1–4 and bind-mounted into containers. Never create independently writable local copies or local fallback writes during SMB outages.
+- Public flow: browser → `emailserver` MIAB nginx (TLS/ACME, **no Basic Auth**) → WireGuard `10.210.55.1`↔`.2` → LXC 100 nginx (`wyse1`, `192.168.4.200`) → control LXC 104 (`wyse4`, `.204:8081`). Control checks sessions/membership and routes to PCBJam 102 (`wyse1`, `.202:3048`), isolated SysON runtimes 101 (`wyse2`, `.201:8100-8104`), and isolated Pi workers 103 (`wyse3`, `.203:8200-8204`).
+- LXC 100 forwards `/api/`, `/syson/`, `/pcbjam/`, `/pi/` unchanged to control and clears client-supplied trusted headers; control strips app prefixes when proxying upstream. Keep `absolute_redirect off`; map WebSocket headers at both nginx layers.
+- Control enforces private project membership; admins do **not** bypass project ACLs. PCBJam gets a signed `X-PadStack-Identity`; Pi gets only the selected worker token. Never let client-supplied trusted headers reach upstreams.
+- Canonical projects live only on encrypted SMB3 `PROXMOX:/MediaPool/padstack-dev` (100 GiB quota), host-mounted at `/var/lib/padstack/smb/projects` on wyse1–4 and bind-mounted into containers. No independently writable local copies or fallback writes during SMB outages.
 - `samba-padstack.sh` is additive only (new dataset/share/bind mount); never edit personal Samba shares/files on LXC 109. Tailscale Serve `/syson` and `/pcbjam` on `opencode` are retired (404 intentional); do not reintroduce Tailscale for dev apps.
 - Nix owns runtime dependencies in LXCs 100–103; LXC 104 runs a static Go control binary plus stdlib Python SysML sync, while SysON/Pi brokers are stdlib Python in 101/103. Pi uses locked Nix Pi 1.12.0/pi-web 0.15.9 plus the checked-in patch; never restore upstream `npx ...@latest`. The real OpenCode key must stay out of worker sandboxes; loopback broker 8194 injects it per-user.
 - SysON has one PostgreSQL database/role and on-demand runtime per project. Control's app proxy revives stopped persisted runtimes after reboot/recreate. Persisted broker state/envs are under `/var/lib/syson`; do not move them back to container-only paths.
@@ -36,7 +36,7 @@ cd /root/padstack_dev/proxmox
 - Persistent data: `wyse2:/var/lib/padstack/syson-101` → `/var/lib/syson`; `wyse4:/var/lib/padstack/control-104` → `/var/lib/padstack/state`; `wyse3:/var/lib/padstack/pi-103` → `/var/lib/pi`; `wyse3:/var/lib/padstack/pi-103-workers` → `/var/lib/pi-workers`.
 - Secrets are root-only under `/var/lib/padstack-proxmox/`: `control-104.secrets` (initial admin password, OTP/identity/agent secrets), `miab-admin-padstack.credentials`, `pi-103-opencode-api-key`, `nginx-100-wg.key`, `samba-padstack-dev.credentials`. Never commit or print them.
 - Fixed/reserved IPs are `.200`–`.204`; defaults live in `proxmox/config.env`. Setup aborts if a configured IP responds.
-- Scripts SSH to `wyse1`–`wyse4`, `proxmox`, `emailserver`, copying the key to a temporary mode-600 file (`~/.ssh/id_ed25519` then `/etc/ssh/wyse-keys/id_ed25519`; override `SSH_KEY_SOURCE`).
+- Scripts SSH to `wyse1`–`wyse4`, `proxmox`, `emailserver`, copying `/root/.ssh/id_ed25519` (then `/etc/ssh/wyse-keys/id_ed25519`; override `SSH_KEY_SOURCE`) to a temporary mode-600 file.
 - Edit source in `proxmox/nginx/`; deploy dashboard changes with `./nginx-100.sh setup` and public vhost changes with `./emailserver-vhost.sh deploy`.
 
 ## MIAB constraints
@@ -48,10 +48,10 @@ cd /root/padstack_dev/proxmox
 
 ## Verification
 
-GitHub Actions runs the fast control and Python checks in `.github/workflows/ci.yml` on PRs, pushes to `main`, and manual dispatch; it requires no Nix, SSH, or live hosts. Focused local commands:
+GitHub Actions (`.github/workflows/ci.yml`) runs fast checks on PRs, pushes to `main`, and manual dispatch; it requires no Nix, SSH, or live hosts. CI uses `actions/checkout@v7` (required for this SHA-256 repo) and `setup-go@v6` with `control/go.mod`, then runs `gofmt -l`, `go test ./...`, `go vet ./...`, `bash -n` on all `proxmox/**/*.sh`, `py_compile` on the four broker/sync modules, Pi worker tests, and OpenCode broker tests under `sudo` (the broker requires its token file root-owned, mode 600). Focused local commands:
 
 ```bash
-# Control (Go); single test: replace ./... with -run '^TestName$' ./...
+# Control (Go); single test: go test -run '^TestName$' ./...
 cd /root/padstack_dev/control
 nix shell nixpkgs#go -c bash -lc 'gofmt -w . && go test ./... && go vet ./...'
 
@@ -59,7 +59,7 @@ nix shell nixpkgs#go -c bash -lc 'gofmt -w . && go test ./... && go vet ./...'
 cd /root/padstack_dev/proxmox/pi/worker
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
-# Loopback OpenCode broker
+# Loopback OpenCode broker (run as root; CI uses sudo)
 cd /root/padstack_dev/proxmox/pi/api-broker
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_opencode_broker.py
 
@@ -107,5 +107,4 @@ You are an orchestrator. Your job is to plan, delegate, verify, and report — n
 - Orchestrator delegates to `explore`/`general` per Delegation policy, verifies diff and tests, and uses the focused Verification commands.
 - External repos: PCBJam local/fork mapping is `origin` = `PadStack/pcbjam`, `upstream` = `PCBJam/pcbjam`. SysON upstream source fork is `PadStack/syson`; the self-host wrapper is the dedicated private repo `PadStack/syson-selfhost`. Changes to the SysON fork/submodule must update the self-host pin separately. Public forks have issues disabled; never leak private issue details into public PRs or commits.
 - Cross-repo refs: dev PR uses `Closes #N`; external PR uses `Refs PadStack/dev.padstack.co.uk#N` plus a standalone public description. The central issue closes once all linked PRs merge and verification/deploy are complete.
-- Labels: defaults `bug`/`enhancement`/`documentation` plus workflow labels `needs-info`, `blocked`, `in-progress`, `review`, `infrastructure`, and `priority:high`/`priority:normal`/`priority:low`.
-- Issue template: `.github/ISSUE_TEMPLATE/issue.yml`; PR template: `.github/PULL_REQUEST_TEMPLATE.md`; CI: `.github/workflows/ci.yml`.
+- Labels: defaults `bug`/`enhancement`/`documentation` plus workflow labels `needs-info`, `blocked`, `in-progress`, `review`, `infrastructure`, and `priority:high`/`priority:normal`/`priority:low`. Templates: `.github/ISSUE_TEMPLATE/issue.yml`, `.github/PULL_REQUEST_TEMPLATE.md`; CI: `.github/workflows/ci.yml`.
