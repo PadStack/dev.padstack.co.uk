@@ -44,15 +44,41 @@ nginx -t
 systemctl is-active nginx
 echo "MIAB hashes:"
 sha256sum /etc/nginx/conf.d/local.conf /etc/nginx/conf.d/ssl.conf
-echo "Public login page:"
-login_code=000
+
+check_isolation_headers() {
+  local path="$1" headers="$2" header count
+  for header in "Cross-Origin-Opener-Policy: same-origin" "Cross-Origin-Embedder-Policy: require-corp"; do
+    count="$(printf '%s\n' "${headers}" | tr -d '\r' | grep -ic "^${header}$" || true)"
+    if [[ "${count}" != "1" ]]; then
+      echo "${path}: expected exactly one '${header}', got ${count}" >&2
+      return 1
+    fi
+  done
+}
+
+fetch_page() {
+  local path="$1" raw
+  raw="$(curl -sS --max-time 10 -D - -o /dev/null -w '\n%{http_code}' "https://dev.padstack.co.uk${path}")"
+  PAGE_CODE="${raw##*$'\n'}"
+  PAGE_HEADERS="${raw%$'\n'*}"
+}
+
+echo "Public dashboard/login pages:"
+fetch_page /login.html
 for _ in $(seq 1 20); do
-  login_code="$(curl -sS -o /dev/null -w '%{http_code}' https://dev.padstack.co.uk/login.html || true)"
-  [[ "${login_code}" == "200" ]] && break
+  [[ "${PAGE_CODE}" == "200" ]] && break
   sleep 0.25
+  fetch_page /login.html
 done
-printf '%s /login.html\n' "${login_code}"
-[[ "${login_code}" == "200" ]]
+printf '%s /login.html\n' "${PAGE_CODE}"
+[[ "${PAGE_CODE}" == "200" ]]
+check_isolation_headers /login.html "${PAGE_HEADERS}"
+
+fetch_page /
+printf '%s /\n' "${PAGE_CODE}"
+[[ "${PAGE_CODE}" == "200" ]]
+check_isolation_headers / "${PAGE_HEADERS}"
+
 echo "Control-plane session enforcement:"
 curl -sS -o /dev/null -w '%{http_code} /api/workspace (401 expected)\n' https://dev.padstack.co.uk/api/workspace
 EOF

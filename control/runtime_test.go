@@ -101,6 +101,57 @@ func TestWorkspaceSelectionAndApplicationProxy(t *testing.T) {
 	}
 }
 
+func TestPCBJamProxyPreservesCrossOriginIsolationHeaders(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.admin(t)
+	project := e.createProject(t, admin, "cross-origin isolation")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// Caddy serves the editor with COOP/COEP and deliberately leaves the
+		// OOM recovery airlock headerless.
+		if r.URL.Path != "/recover" {
+			w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+			w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	e.app.cfg.IdentitySecret = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	e.app.cfg.PCBJamUpstream = upstream.URL
+	response := e.do(t, admin.Client, http.MethodPost, "/api/projects/"+project.ID+"/select", map[string]any{})
+	requireStatus(t, response, http.StatusOK)
+
+	for _, tc := range []struct {
+		path      string
+		isolation bool
+	}{
+		{path: "/pcbjam/", isolation: true},
+		{path: "/pcbjam/padstack/projects/" + project.ID + "/", isolation: true},
+		{path: "/pcbjam/recover", isolation: false},
+	} {
+		response = e.do(t, admin.Client, http.MethodGet, tc.path, nil)
+		requireStatus(t, response, http.StatusOK)
+		for _, header := range []struct {
+			name string
+			want string
+		}{
+			{name: "Cross-Origin-Opener-Policy", want: "same-origin"},
+			{name: "Cross-Origin-Embedder-Policy", want: "require-corp"},
+		} {
+			got := response.Header.Values(header.name)
+			if tc.isolation {
+				if len(got) != 1 || got[0] != header.want {
+					t.Fatalf("%s %s: got %q want [%q]", tc.path, header.name, got, header.want)
+				}
+			} else if len(got) != 0 {
+				t.Fatalf("%s %s: unexpectedly got %q", tc.path, header.name, got)
+			}
+		}
+	}
+}
+
 func TestSysONProxyFailsClosedWithoutProjectRuntime(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.admin(t)
