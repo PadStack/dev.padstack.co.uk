@@ -18,8 +18,16 @@ class UpstreamHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _record(self, body=b""):
+        type(self).seen.append({
+            "method": self.command,
+            "path": self.path,
+            "headers": {key.lower(): value for key, value in self.headers.items()},
+            "body": body,
+        })
+
     def do_GET(self):
-        type(self).seen.append((self.path, self.headers.get("Authorization"), self.headers.get("Host")))
+        self._record()
         if self.path == "/inference/go/v1/models":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -28,6 +36,22 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             for chunk in (b'{"models":', b'[{"id":"kimi"}]}'):
                 self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length else b""
+        self._record(body)
+        if self.path == "/inference/go/openai/v1/chat/completions":
+            payload = b'{"id":"chatcmpl-test","choices":[{"message":{"content":"ok"}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -82,15 +106,17 @@ class BrokerTest(unittest.TestCase):
         self.upstream.server_close()
         self.temp.cleanup()
 
-    def request(self, path, token=None):
+    def request(self, path, token=None, method="GET", body=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        connection.request("GET", path, headers=headers)
+        request_headers = dict(headers or {})
+        if token:
+            request_headers["Authorization"] = "Bearer " + token
+        connection.request(method, path, body=body, headers=request_headers)
         response = connection.getresponse()
-        body = response.read()
+        response_body = response.read()
         status = response.status
         connection.close()
-        return status, body
+        return status, response_body
 
     def test_auth_streaming_and_real_key_injection(self):
         self.assertEqual(self.request("/inference/go/v1/models")[0], 401)
@@ -98,11 +124,34 @@ class BrokerTest(unittest.TestCase):
         status, body = self.request("/inference/go/v1/models", "a" * 64)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"models": [{"id": "kimi"}]})
-        path, authorization, host = UpstreamHandler.seen[-1]
-        self.assertEqual(path, "/inference/go/v1/models")
-        self.assertEqual(authorization, "Bearer real-upstream-secret")
-        self.assertNotIn("a" * 64, authorization)
-        self.assertEqual(host, f"127.0.0.1:{self.upstream.server_port}")
+        seen = UpstreamHandler.seen[-1]
+        self.assertEqual(seen["method"], "GET")
+        self.assertEqual(seen["path"], "/inference/go/v1/models")
+        self.assertEqual(seen["headers"]["authorization"], "Bearer real-upstream-secret")
+        self.assertNotIn("a" * 64, seen["headers"]["authorization"])
+        self.assertEqual(
+            seen["headers"]["host"], f"127.0.0.1:{self.upstream.server_port}"
+        )
+
+    def test_chat_completions_path_is_forwarded_with_real_key(self):
+        body = b'{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":"hello"}]}'
+        status, response = self.request(
+            "/inference/go/openai/v1/chat/completions",
+            "a" * 64,
+            method="POST",
+            body=body,
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response)["id"], "chatcmpl-test")
+        seen = UpstreamHandler.seen[-1]
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(seen["path"], "/inference/go/openai/v1/chat/completions")
+        self.assertEqual(seen["body"], body)
+        self.assertEqual(seen["headers"]["authorization"], "Bearer real-upstream-secret")
+        self.assertNotIn("a" * 64, seen["headers"]["authorization"])
+        for value in seen["headers"].values():
+            self.assertNotIn("a" * 64, value)
 
     def test_path_and_health(self):
         self.assertEqual(self.request("/healthz")[0], 200)

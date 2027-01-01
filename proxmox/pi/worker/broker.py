@@ -8,6 +8,7 @@ Python's standard library and systemd/subprocess argument arrays.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac
 import http.client
@@ -37,6 +38,9 @@ UUID_PATTERN = re.compile(
 WORKSPACE_PATH = re.compile(r"/v1/workspaces/([^/]+)\Z")
 MAX_REQUEST_BODY = 16 * 1024
 COMMAND_TIMEOUT = 45
+OLD_MODELS_BASE_URL = "http://127.0.0.1:8194/inference/go"
+MODELS_BASE_URL = "http://127.0.0.1:8194/inference/go/openai/v1"
+MAX_MODELS_FILE_SIZE = 1024 * 1024
 
 
 class BrokerError(Exception):
@@ -231,8 +235,12 @@ class WorkerManager:
             raise RuntimeError("too many workers in broker state")
         self._workers = loaded
 
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
+    def _atomic_write(
+        self,
+        path: Path,
+        content: str,
+        owner: tuple[int, int] | None = None,
+    ) -> None:
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".tmp-", dir=path.parent
         )
@@ -243,6 +251,8 @@ class WorkerManager:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if owner is not None:
+                self.system.chown(temporary, owner[0], owner[1])
             os.replace(temporary, path)
         except Exception:
             try:
@@ -316,6 +326,56 @@ class WorkerManager:
         ):
             raise ValidationError("project_id does not name an available project")
 
+    def _migrate_models_base_url(
+        self, path: Path, uid: int, gid: int
+    ) -> None:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise OperationError("worker home contains an unsafe configuration path")
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise OperationError("worker home contains an unsafe configuration path") from exc
+            raise OperationError("could not read worker configuration") from exc
+        try:
+            with os.fdopen(descriptor, "rb") as handle:
+                opened = os.fstat(handle.fileno())
+                if stat.S_ISLNK(opened.st_mode) or not stat.S_ISREG(opened.st_mode):
+                    raise OperationError("worker home contains an unsafe configuration path")
+                raw = handle.read(MAX_MODELS_FILE_SIZE + 1)
+        except OperationError:
+            raise
+        except OSError as exc:
+            raise OperationError("could not read worker configuration") from exc
+        if len(raw) > MAX_MODELS_FILE_SIZE:
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        providers = data.get("providers")
+        if not isinstance(providers, dict):
+            return
+        provider = providers.get("opencode-go")
+        if not isinstance(provider, dict):
+            return
+        if provider.get("baseUrl") != OLD_MODELS_BASE_URL:
+            return
+        provider["baseUrl"] = MODELS_BASE_URL
+        content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        try:
+            self._atomic_write(path, content, (uid, gid))
+        except OSError as exc:
+            raise OperationError("could not migrate worker configuration") from exc
+
     def _ensure_account_and_home(
         self, user_id: str, account: str
     ) -> pwd.struct_passwd:
@@ -373,7 +433,7 @@ class WorkerManager:
             self.system.chown(directory, entry.pw_uid, entry.pw_gid)
         defaults = {
             agent_dir / "settings.json": '{\n  "defaultProvider": "opencode-go",\n  "defaultModel": "kimi-k3.1-pro"\n}\n',
-            agent_dir / "models.json": '{\n  "providers": {\n    "opencode-go": {\n      "baseUrl": "http://127.0.0.1:8194/inference/go"\n    }\n  }\n}\n',
+            agent_dir / "models.json": '{\n  "providers": {\n    "opencode-go": {\n      "baseUrl": "http://127.0.0.1:8194/inference/go/openai/v1"\n    }\n  }\n}\n',
         }
         for path, content in defaults.items():
             try:
@@ -386,6 +446,9 @@ class WorkerManager:
                 handle.write(content)
             os.chmod(path, 0o600)
             self.system.chown(path, entry.pw_uid, entry.pw_gid)
+        self._migrate_models_base_url(
+            agent_dir / "models.json", entry.pw_uid, entry.pw_gid
+        )
         return entry
 
     def _restart(self, record: dict[str, Any]) -> None:
