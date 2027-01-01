@@ -96,11 +96,104 @@ index ac4c15c..dbb4fe8 100644
        const sessionFile =
          typeof msg.sessionFile === 'string' && msg.sessionFile.length > 0
            ? basename(msg.sessionFile)
+diff --git a/sessions.ts b/sessions.ts
+index 0e2412c..9709abb 100644
+--- a/sessions.ts
++++ b/sessions.ts
+@@ -26,6 +26,8 @@ export interface ParsedMessage {
+   timestamp?: string;
+   model?: string;
+   provider?: string;
++  stopReason?: string;
++  errorMessage?: string;
+   usage?: {
+     input?: number;
+     output?: number;
+@@ -128,6 +130,8 @@ export async function readSessionMessages(filePath: string): Promise<ParsedMessa
+           timestamp: entry.timestamp || msg.timestamp,
+           model: msg.model || msg.modelId,
+           provider: msg.provider,
++          stopReason: typeof msg.stopReason === 'string' ? msg.stopReason : undefined,
++          errorMessage: typeof msg.errorMessage === 'string' ? msg.errorMessage : undefined,
+           usage: msg.usage,
+         });
+       } catch {
+diff --git a/shared/message-errors.ts b/shared/message-errors.ts
+new file mode 100644
+index 0000000..e161836
+--- /dev/null
++++ b/shared/message-errors.ts
+@@ -0,0 +1,36 @@
++export type MessageErrorFields = {
++  role?: string;
++  stopReason?: unknown;
++  errorMessage?: unknown;
++};
++
++function nonEmptyText(value: unknown): string | null {
++  if (typeof value !== 'string') return null;
++  const trimmed = value.trim();
++  return trimmed.length > 0 ? trimmed : null;
++}
++
++/**
++ * Returns a user-facing notice for an assistant message that ended with a model error.
++ * Returns null for normal messages and non-assistant roles.
++ */
++export function getAssistantErrorNotice(message: MessageErrorFields): string | null {
++  if (message.role !== 'assistant') return null;
++  const stopReason = nonEmptyText(message.stopReason);
++  const detail = nonEmptyText(message.errorMessage);
++  if (stopReason !== 'error' && detail === null) return null;
++  return detail ? `Model request failed: ${detail}` : 'Model request failed';
++}
++
++/**
++ * Mirrors the conversation thread filter: assistant messages are dropped when they have
++ * no visible text/tool parts, except when they carry a model error notice.
++ */
++export function shouldShowConversationMessage(
++  message: MessageErrorFields,
++  hasVisibleParts: boolean,
++): boolean {
++  if (message.role === 'user') return true;
++  if (message.role !== 'assistant') return false;
++  return getAssistantErrorNotice(message) !== null || hasVisibleParts;
++}
 diff --git a/src/App.tsx b/src/App.tsx
-index 65e57da..e638c10 100644
+index 65e57da..fd97d06 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -84,7 +84,9 @@ type SessionStats = {
+@@ -1,6 +1,10 @@
+ import { useEffect, useMemo, useRef, useState } from 'react';
+ import { useLocation, useNavigate } from 'react-router-dom';
+ import type { RpcEvent } from '../shared/pi-types.js';
++import {
++  getAssistantErrorNotice,
++  shouldShowConversationMessage,
++} from '../shared/message-errors.js';
+ type SessionSummary = {
+   id: string;
+   file: string;
+@@ -37,6 +41,8 @@ type MessageEntry = {
+   parts: MessagePart[];
+   model?: string;
+   provider?: string;
++  stopReason?: string;
++  errorMessage?: string;
+   timestamp?: number;
+   usage?: Usage;
+ };
+@@ -48,6 +54,8 @@ type ParsedMessage = {
+   timestamp?: string;
+   model?: string;
+   provider?: string;
++  stopReason?: string;
++  errorMessage?: string;
+   usage?: Usage;
+ };
+ 
+@@ -84,7 +92,9 @@ type SessionStats = {
    cost: number;
  };
  
@@ -111,7 +204,7 @@ index 65e57da..e638c10 100644
  const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
  const EXTERNAL_SESSION_SYNC_INTERVAL_MS = 1200;
  
-@@ -976,7 +978,7 @@ export default function App() {
+@@ -976,7 +986,7 @@ export default function App() {
        const query = selectedProjectCwdRef.current
          ? `?cwd=${encodeURIComponent(selectedProjectCwdRef.current)}`
          : '';
@@ -120,7 +213,7 @@ index 65e57da..e638c10 100644
        if (!res.ok) throw new Error('failed to load sessions');
        setSessions((await res.json()) as SessionSummary[]);
      } catch (error) {
-@@ -998,7 +1000,7 @@ export default function App() {
+@@ -998,7 +1008,7 @@ export default function App() {
      setIsFolderBrowserLoading(true);
      setFolderBrowserError(null);
  
@@ -129,7 +222,81 @@ index 65e57da..e638c10 100644
        .then(async (res) => {
          if (!res.ok) throw new Error('failed to load folders');
          return (await res.json()) as {
-@@ -1524,7 +1526,7 @@ export default function App() {
+@@ -1128,6 +1138,8 @@ export default function App() {
+         parts,
+         model: msg.model,
+         provider: msg.provider,
++        stopReason: msg.stopReason,
++        errorMessage: msg.errorMessage,
+         timestamp: Number.isFinite(ts) ? ts : undefined,
+         usage: msg.usage,
+       };
+@@ -1140,9 +1152,11 @@ export default function App() {
+     let totalParts = 0;
+     let totalTextLength = 0;
+     let toolCount = 0;
++    let errorCount = 0;
+ 
+     for (const msg of messages) {
+       totalParts += msg.parts.length;
++      if (getAssistantErrorNotice(msg) !== null) errorCount++;
+       for (const part of msg.parts) {
+         if (typeof part.content === 'string') totalTextLength += part.content.length;
+         if (part.type === 'tool') toolCount++;
+@@ -1162,8 +1176,11 @@ export default function App() {
+       totalParts,
+       totalTextLength,
+       toolCount,
++      errorCount,
+       last.role,
+       last.timestamp ?? '',
++      last.stopReason ?? '',
++      last.errorMessage ?? '',
+       lastPartsSignature,
+     ].join('::');
+   }
+@@ -1339,6 +1356,11 @@ export default function App() {
+         const msgId = typeof id === 'string' ? id : crypto.randomUUID();
+         const parts: MessagePart[] = [];
+         if ('content' in msg) parseContentIntoParts(msg.content, parts);
++        const msgRecord = asRecord(msg);
++        const stopReason =
++          typeof msgRecord?.stopReason === 'string' ? msgRecord.stopReason : undefined;
++        const errorMessage =
++          typeof msgRecord?.errorMessage === 'string' ? msgRecord.errorMessage : undefined;
+         const entry: MessageEntry =
+           role === 'assistant'
+             ? {
+@@ -1347,6 +1369,8 @@ export default function App() {
+                 parts,
+                 model: msg.model,
+                 provider: msg.provider,
++                stopReason,
++                errorMessage,
+                 timestamp: msg.timestamp,
+                 usage: {
+                   input: msg.usage.input,
+@@ -1392,6 +1416,10 @@ export default function App() {
+       case 'message_end': {
+         const m = event.message;
+         if (m.role !== 'assistant') break;
++        const mRecord = asRecord(m);
++        const stopReason = typeof mRecord?.stopReason === 'string' ? mRecord.stopReason : undefined;
++        const errorMessage =
++          typeof mRecord?.errorMessage === 'string' ? mRecord.errorMessage : undefined;
+         const endTs = m.timestamp;
+         const streamId = streamingMessageIdRef.current;
+         setCurrentMessages((prev) =>
+@@ -1404,6 +1432,8 @@ export default function App() {
+               parts,
+               model: m.model,
+               provider: m.provider,
++              stopReason,
++              errorMessage,
+               timestamp: endTs ?? msg.timestamp,
+               usage: {
+                 input: m.usage.input,
+@@ -1524,7 +1554,7 @@ export default function App() {
    async function hydrateSessionMessages(cwd: string, file: string) {
      try {
        const res = await fetch(
@@ -138,7 +305,7 @@ index 65e57da..e638c10 100644
        );
        if (!res.ok) return;
        const messages = (await res.json()) as ParsedMessage[];
-@@ -1538,7 +1540,7 @@ export default function App() {
+@@ -1538,7 +1568,7 @@ export default function App() {
  
    async function syncSessionMessagesFromDisk(cwd: string, file: string, signal: AbortSignal) {
      const res = await fetch(
@@ -147,7 +314,7 @@ index 65e57da..e638c10 100644
        { signal },
      );
      if (!res.ok) return;
-@@ -1823,7 +1825,7 @@ export default function App() {
+@@ -1823,7 +1853,7 @@ export default function App() {
    async function deleteSession(cwd: string, file: string) {
      try {
        await fetch(
@@ -156,6 +323,63 @@ index 65e57da..e638c10 100644
          { method: 'DELETE' },
        );
      } catch {
+@@ -1933,13 +1963,14 @@ export default function App() {
+               </div>
+             ) : (
+               (() => {
+-                const conversationMessages = currentMessages.filter(
+-                  (msg) =>
+-                    (msg.role === 'user' || msg.role === 'assistant') &&
+-                    (msg.role === 'user' ||
++                const conversationMessages = currentMessages.filter((msg) =>
++                  shouldShowConversationMessage(
++                    msg,
++                    msg.role === 'user' ||
+                       msg.parts.some(
+                         (p) => p.type === 'tool' || (p.type === 'text' && (p.content ?? '').trim()),
+-                      )),
++                      ),
++                  ),
+                 );
+                 const steeringMessages = currentMessages.filter(
+                   (msg) =>
+@@ -2188,16 +2219,20 @@ export default function App() {
+ function MessageBubble({ msg }: { msg: MessageEntry }) {
+   const isUser = msg.role === 'user';
+   const isSteering = msg.role === 'steering' || msg.role === 'system';
++  const errorNotice = getAssistantErrorNotice(msg);
+   const hasVisibleTextPart = msg.parts.some(
+     (part) => part.type === 'text' && Boolean((part.content ?? '').trim()),
+   );
+   const hasToolPart = msg.parts.some((part) => part.type === 'tool');
+-  const isToolOnlyMessage = !isUser && !isSteering && hasToolPart && !hasVisibleTextPart;
++  const isToolOnlyMessage =
++    !isUser && !isSteering && !errorNotice && hasToolPart && !hasVisibleTextPart;
+   const bubbleToneClass = isUser
+     ? 'bg-pi-card-bg border border-pi-border-muted'
+-    : isToolOnlyMessage
+-      ? 'bg-pi-tool-success border border-pi-border-muted'
+-      : 'bg-pi-tool-pending border border-pi-border-muted';
++    : errorNotice
++      ? 'bg-pi-tool-error border border-pi-error'
++      : isToolOnlyMessage
++        ? 'bg-pi-tool-success border border-pi-border-muted'
++        : 'bg-pi-tool-pending border border-pi-border-muted';
+ 
+   return (
+     <div className="mb-2 min-w-0">
+@@ -2210,6 +2245,11 @@ function MessageBubble({ msg }: { msg: MessageEntry }) {
+           {msg.parts.map((part, index) => (
+             <Part key={`${msg.id}-${index}`} part={part} />
+           ))}
++          {errorNotice && (
++            <div role="alert" className={`text-pi-error ${msg.parts.length > 0 ? 'mt-1.5' : ''}`}>
++              {errorNotice}
++            </div>
++          )}
+         </div>
+       </div>
+     </div>
 diff --git a/src/main.tsx b/src/main.tsx
 index a170668..0f08bcf 100644
 --- a/src/main.tsx
@@ -198,10 +422,27 @@ index 9bc9558..b5baf83 100644
    font-size: 14px !important;
  }
 diff --git a/test/server.test.mjs b/test/server.test.mjs
-index 638627c..210d22c 100644
+index 638627c..f5d0d3e 100644
 --- a/test/server.test.mjs
 +++ b/test/server.test.mjs
-@@ -19,14 +19,20 @@ function getFreePort() {
+@@ -1,11 +1,15 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { spawn } from 'node:child_process';
+-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+ import { createServer, request } from 'node:http';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { WebSocket } from 'ws';
++import {
++  getAssistantErrorNotice,
++  shouldShowConversationMessage,
++} from '../build/server/shared/message-errors.js';
+ 
+ const serverPath = join(import.meta.dirname, '..', 'build', 'server', 'server.js');
+ 
+@@ -19,14 +23,20 @@ function getFreePort() {
    });
  }
  
@@ -224,7 +465,16 @@ index 638627c..210d22c 100644
      stdio: ['ignore', 'pipe', 'pipe'],
    });
    t.after(() => proc.kill());
-@@ -50,6 +56,20 @@ function get(port, path, headers = {}) {
+@@ -36,7 +46,7 @@ async function startServer(t) {
+     });
+     proc.on('exit', () => reject(new Error('server exited before start')));
+   });
+-  return { port, proc };
++  return { port, proc, home };
+ }
+ 
+ function get(port, path, headers = {}) {
+@@ -50,6 +60,20 @@ function get(port, path, headers = {}) {
    });
  }
  
@@ -245,7 +495,7 @@ index 638627c..210d22c 100644
  function sendWs(port, payloads) {
    return new Promise((resolve, reject) => {
      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
-@@ -103,3 +123,23 @@ test('rejects websocket connections from other origins', async (t) => {
+@@ -103,3 +127,125 @@ test('rejects websocket connections from other origins', async (t) => {
    assert.equal(await openWs(port, { Origin: `http://127.0.0.1:${port}` }), 'open');
    assert.equal(await openWs(port, {}), 'open');
  });
@@ -268,6 +518,108 @@ index 638627c..210d22c 100644
 +  );
 +  assert.equal(await openWs(port, {}), 401);
 +  assert.equal(await openWs(port, { 'X-PadStack-Worker-Token': 'worker-secret' }), 'open');
++});
++
++test('returns assistant model error metadata without rewriting the session file', async (t) => {
++  const { port, home } = await startServer(t);
++  const cwd = '/tmp/pi-web-error';
++  const filename = 'error.jsonl';
++  const sessionDir = join(home, '.pi', 'agent', 'sessions', '--tmp-pi-web-error--');
++  mkdirSync(sessionDir, { recursive: true });
++  const sessionPath = join(sessionDir, filename);
++  const lines = [
++    JSON.stringify({
++      type: 'session',
++      id: 'session-1',
++      cwd,
++      timestamp: '2026-01-01T00:00:00.000Z',
++    }),
++    JSON.stringify({
++      type: 'message',
++      id: 'user-1',
++      timestamp: '2026-01-01T00:00:01.000Z',
++      message: {
++        role: 'user',
++        content: [{ type: 'text', text: 'hello' }],
++        timestamp: 1767225601000,
++      },
++    }),
++    JSON.stringify({
++      type: 'message',
++      id: 'assistant-1',
++      timestamp: '2026-01-01T00:00:02.000Z',
++      message: {
++        role: 'assistant',
++        content: [],
++        stopReason: 'error',
++        errorMessage: '404 status code (no body)',
++        model: 'test-model',
++        provider: 'test-provider',
++        usage: { input: 10, output: 0 },
++        timestamp: 1767225602000,
++      },
++    }),
++  ];
++  writeFileSync(sessionPath, `${lines.join('\n')}\n`);
++  const original = readFileSync(sessionPath, 'utf8');
++
++  const messages = await getJson(
++    port,
++    `/api/session?cwd=${encodeURIComponent(cwd)}&filename=${encodeURIComponent(filename)}`,
++  );
++  assert.equal(messages.length, 2);
++  const assistant = messages.find((message) => message.role === 'assistant');
++  assert.deepEqual(assistant.content, []);
++  assert.equal(assistant.stopReason, 'error');
++  assert.equal(assistant.errorMessage, '404 status code (no body)');
++  assert.equal(assistant.model, 'test-model');
++  assert.equal(assistant.provider, 'test-provider');
++  assert.equal(readFileSync(sessionPath, 'utf8'), original);
++
++  const sessions = await getJson(port, `/api/sessions?cwd=${encodeURIComponent(cwd)}`);
++  assert.equal(sessions.length, 1);
++  assert.equal(sessions[0].file, filename);
++  assert.equal(sessions[0].messageCount, 2);
++});
++
++test('formats assistant errors and keeps them in the conversation filter', () => {
++  assert.equal(
++    getAssistantErrorNotice({
++      role: 'assistant',
++      stopReason: 'error',
++      errorMessage: '404 status code (no body)',
++    }),
++    'Model request failed: 404 status code (no body)',
++  );
++  assert.equal(
++    getAssistantErrorNotice({ role: 'assistant', stopReason: 'error' }),
++    'Model request failed',
++  );
++  assert.equal(
++    getAssistantErrorNotice({ role: 'assistant', stopReason: 'stop', errorMessage: '' }),
++    null,
++  );
++  assert.equal(
++    getAssistantErrorNotice({ role: 'user', stopReason: 'error', errorMessage: 'ignored' }),
++    null,
++  );
++
++  assert.equal(
++    shouldShowConversationMessage(
++      { role: 'assistant', stopReason: 'error', errorMessage: '404 status code (no body)' },
++      false,
++    ),
++    true,
++  );
++  assert.equal(
++    shouldShowConversationMessage({ role: 'assistant', stopReason: 'stop' }, false),
++    false,
++  );
++  assert.equal(
++    shouldShowConversationMessage({ role: 'assistant', stopReason: 'stop' }, true),
++    true,
++  );
++  assert.equal(shouldShowConversationMessage({ role: 'user' }, false), true);
 +});
 diff --git a/vite.config.ts b/vite.config.ts
 index adcec03..eb604de 100644
