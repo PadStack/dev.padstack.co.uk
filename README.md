@@ -109,3 +109,7 @@ Assign yourself, use workflow labels (`in-progress`, `review`, `needs-info`,
 `blocked`), and do not merge or deploy without explicit user approval.
 Destructive recreate/teardown requires separate explicit approval. Full details
 and conventions are in [`AGENTS.md`](AGENTS.md).
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
