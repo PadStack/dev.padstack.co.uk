@@ -108,3 +108,12 @@ You are an orchestrator. Your job is to plan, delegate, verify, and report — n
 - External repos: PCBJam local/fork mapping is `origin` = `PadStack/pcbjam`, `upstream` = `PCBJam/pcbjam`. SysON upstream source fork is `PadStack/syson`; the self-host wrapper is the dedicated private repo `PadStack/syson-selfhost`. Changes to the SysON fork/submodule must update the self-host pin separately. Public forks have issues disabled; never leak private issue details into public PRs or commits.
 - Cross-repo refs: dev PR uses `Closes #N`; external PR uses `Refs PadStack/dev.padstack.co.uk#N` plus a standalone public description. The central issue closes once all linked PRs merge and verification/deploy are complete.
 - Labels: defaults `bug`/`enhancement`/`documentation` plus workflow labels `needs-info`, `blocked`, `in-progress`, `review`, `infrastructure`, and `priority:high`/`priority:normal`/`priority:low`. Templates: `.github/ISSUE_TEMPLATE/issue.yml`, `.github/PULL_REQUEST_TEMPLATE.md`; CI: `.github/workflows/ci.yml`.
+
+## Output style
+- Answer first. No preamble, no restating the question, no "I'll now…" narration.
+- Default ≤ 10 lines of prose. Detail only if asked.
+- Never summarize work already visible in tool output — cite `path:line`.
+- Don't narrate tool calls. One status line only if work spans turns.
+- If blocked, ask one question; otherwise pick and state the choice in one line.
+- Reference code by path; don't paste it unless asked.
+- End when done: no recap, no "let me know if…", no offers.
