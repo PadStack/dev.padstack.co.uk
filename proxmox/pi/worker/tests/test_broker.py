@@ -284,6 +284,107 @@ class ManagerTestCase(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn(f"PI_WORKER_PROJECT_ID={old_project}\n", env)
 
+    def test_generated_models_use_correct_opencode_go_base_url(self) -> None:
+        user_id, project_id = self.user(), self.project()
+        self.manager.put(user_id, project_id)
+        models_path = self.workers / user_id / ".pi" / "agent" / "models.json"
+        payload = json.loads(models_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            payload["providers"]["opencode-go"]["baseUrl"],
+            "http://127.0.0.1:8194/inference/go/openai/v1",
+        )
+        self.assertEqual(models_path.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_broken_managed_base_url_is_migrated_preserving_custom_config(self) -> None:
+        user_id, project_id = self.user(), self.project()
+        agent_dir = self.workers / user_id / ".pi" / "agent"
+        agent_dir.mkdir(parents=True)
+        models_path = agent_dir / "models.json"
+        original = {
+            "providers": {
+                "opencode-go": {
+                    "baseUrl": broker.OLD_MODELS_BASE_URL,
+                    "apiKey": "worker-token-placeholder",
+                    "models": [{"id": "custom-model"}],
+                },
+                "custom-provider": {"baseUrl": "https://example.invalid/v1"},
+            },
+            "extra": {"keep": [1, 2, 3]},
+        }
+        models_path.write_text(json.dumps(original), encoding="utf-8")
+        before_inode = models_path.stat().st_ino
+        self.manager.put(user_id, project_id)
+
+        migrated = json.loads(models_path.read_text(encoding="utf-8"))
+        expected = json.loads(json.dumps(original))
+        expected["providers"]["opencode-go"]["baseUrl"] = broker.MODELS_BASE_URL
+        self.assertEqual(migrated, expected)
+        self.assertEqual(models_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotEqual(models_path.stat().st_ino, before_inode)
+        entry = self.system.users[broker.account_name(user_id)]
+        self.assertTrue(
+            any(
+                path.parent == agent_dir
+                and path.name.startswith(".tmp-")
+                and uid == entry.pw_uid
+                and gid == entry.pw_gid
+                for path, uid, gid in self.system.chowns
+            )
+        )
+
+        migrated_inode = models_path.stat().st_ino
+        migrated_content = models_path.read_text(encoding="utf-8")
+        self.manager.put(user_id, project_id)
+        self.assertEqual(models_path.stat().st_ino, migrated_inode)
+        self.assertEqual(models_path.read_text(encoding="utf-8"), migrated_content)
+
+    def test_custom_new_and_invalid_models_files_are_left_untouched(self) -> None:
+        unchanged_contents = [
+            '{"providers":{"opencode-go":{"baseUrl":"https://example.invalid/v1"}}}',
+            '{"providers":{"opencode-go":{"baseUrl":"http://127.0.0.1:8194/inference/go/openai/v1"}}}',
+            '{"providers":{"opencode-go":{"baseUrl":"http://127.0.0.1:8194/inference/go/custom"}}}',
+            '{"providers":{"opencode-go":{"baseUrl":123}}}',
+            '{"providers":[]}',
+            '{"providers":{"opencode-go":{"baseUrl":"http://127.0.0.1:8194/inference/go"}}} trailing',
+            "not json at all",
+        ]
+        for content in unchanged_contents:
+            with self.subTest(content=content):
+                user_id, project_id = self.user(), self.project()
+                agent_dir = self.workers / user_id / ".pi" / "agent"
+                agent_dir.mkdir(parents=True)
+                models_path = agent_dir / "models.json"
+                models_path.write_text(content, encoding="utf-8")
+                before_inode = models_path.stat().st_ino
+                self.manager.put(user_id, project_id)
+                self.assertEqual(models_path.read_text(encoding="utf-8"), content)
+                self.assertEqual(models_path.stat().st_ino, before_inode)
+                self.manager.delete(user_id)
+
+    def test_unsafe_models_path_is_rejected_without_touching_target(self) -> None:
+        user_id, project_id = self.user(), self.project()
+        agent_dir = self.workers / user_id / ".pi" / "agent"
+        agent_dir.mkdir(parents=True)
+        models_path = agent_dir / "models.json"
+        outside = self.root / "outside-models.json"
+        original = '{"providers":{"opencode-go":{"baseUrl":"http://127.0.0.1:8194/inference/go"}}}'
+        outside.write_text(original, encoding="utf-8")
+        models_path.symlink_to(outside)
+        with self.assertRaises(broker.OperationError):
+            self.manager.put(user_id, project_id)
+        self.assertEqual(outside.read_text(encoding="utf-8"), original)
+        self.assertEqual(models_path.read_text(encoding="utf-8"), original)
+        self.assertNotIn(recorded_unit(user_id), self.system.active)
+
+        directory_user, directory_project = self.user(), self.project()
+        directory_agent = self.workers / directory_user / ".pi" / "agent"
+        directory_agent.mkdir(parents=True)
+        (directory_agent / "models.json").mkdir()
+        with self.assertRaises(broker.OperationError):
+            self.manager.put(directory_user, directory_project)
+        self.assertTrue((directory_agent / "models.json").is_dir())
+        self.assertNotIn(recorded_unit(directory_user), self.system.active)
+
     def test_real_subprocess_boundary_never_uses_a_shell(self) -> None:
         system = broker.RealSystem(self.config)
         completed = subprocess.CompletedProcess(["systemctl"], 0, "", "")

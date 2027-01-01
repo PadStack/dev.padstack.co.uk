@@ -28,7 +28,11 @@ For canonical user UUID `U` and project UUID `P`, the broker creates:
 On recreation the broker re-creates missing accounts and repairs ownership of
 the private home tree recursively without following symlinks (unmapped host
 UIDs are skipped). It also configures `.pi/agent/settings.json` and
-`models.json` once, pointing OpenCode Go at the loopback credential broker.
+`models.json` once, pointing OpenCode Go at the loopback credential broker
+(`http://127.0.0.1:8194/inference/go/openai/v1`). Existing managed
+`models.json` files that still contain the old broken loopback base URL are
+atomically migrated without changing custom keys; custom, invalid, symlink, or
+non-regular configuration files are never rewritten.
 
 The worker launcher is `/opt/padstack/pi-worker/start-worker.sh`; secrets are
 exported from the root-only systemd environment file inside the launcher, never
