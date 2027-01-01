@@ -335,12 +335,32 @@ EOF
   local rc=0
   pct_script "${NGINX_HOST}" "${NGINX_VMID}" <<'EOF' || rc=$?
 set -euo pipefail
+check_isolation_headers() {
+  local path="$1" headers="$2" header count
+  for header in "Cross-Origin-Opener-Policy: same-origin" "Cross-Origin-Embedder-Policy: require-corp"; do
+    count="$(printf '%s\n' "${headers}" | tr -d '\r' | grep -ic "^${header}$" || true)"
+    if [[ "${count}" != "1" ]]; then
+      echo "${path}: expected exactly one '${header}', got ${count}" >&2
+      return 1
+    fi
+  done
+}
 curl -fsS --max-time 5 -H 'Host: dev.padstack.co.uk' http://10.210.55.2/ | grep -q '<title>PadStack Dev</title>'
 echo "dashboard: HTTP 200 (inside LXC)"
+for page in / /login.html; do
+  page_headers="$(curl -fsS --max-time 5 -D - -o /dev/null -H 'Host: dev.padstack.co.uk' "http://10.210.55.2${page}")"
+  check_isolation_headers "${page}" "${page_headers}"
+  echo "${page}: COOP/COEP present (via LXC 100)"
+done
 for app in syson pcbjam pi; do
-  code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/")"
+  raw="$(curl -sS --max-time 10 -D - -o /dev/null -w '\n%{http_code}' -H 'Host: dev.padstack.co.uk' "http://10.210.55.2/${app}/")"
+  code="${raw##*$'\n'}"
+  headers="${raw%$'\n'*}"
   [[ "${code}" == "401" ]] || { echo "/${app}/ expected unauthenticated 401, got ${code}" >&2; exit 1; }
   echo "/${app}/: HTTP 401 without a PadStack session (via LXC 100)"
+  if [[ "${app}" != "pcbjam" ]]; then
+    check_isolation_headers "/${app}/" "${headers}"
+  fi
 done
 EOF
   return "${rc}"

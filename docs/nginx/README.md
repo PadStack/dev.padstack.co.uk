@@ -33,9 +33,17 @@ LXC 100 nginx (wyse1, 192.168.4.200, Nix nginx 1.30.9)
 - MIAB's nginx remains public listener/TLS terminator; only
   `dev.padstack.co.uk` matches the custom vhost. MIAB-managed
   `local.conf`/`ssl.conf` are never edited.
-- LXC 100 strips `/syson/`, `/pcbjam/`, `/pi/` before forwarding to control;
-  control strips again before the app/broker upstream. Both nginx layers map
-  WebSocket upgrade headers. Keep `absolute_redirect off`.
+- LXC 100 forwards `/api/`, `/syson/`, `/pcbjam/`, `/pi/` unchanged to
+  control; control strips the app prefixes before proxying to the app/broker
+  upstream. Both nginx layers map WebSocket upgrade headers. Keep
+  `absolute_redirect off`.
+- Cross-origin isolation: LXC 100 sends `Cross-Origin-Opener-Policy:
+  same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on the
+  dashboard (`/`), `/syson/`, and `/pi/` (hiding any upstream duplicates on
+  the app proxies) so the embedded PCBJam iframe can use `SharedArrayBuffer`.
+  LXC 100 and control must leave `/pcbjam/` COOP/COEP responses authoritative
+  from PCBJam Caddy, preserving the deliberately headerless
+  `/pcbjam/recover` airlock.
 - No Tailscale is used for dev apps. Old `opencode` SysON/PCBJam services and
   Tailscale routes remain retired; old local data was not migrated.
 
@@ -179,7 +187,9 @@ enforcement. It does not touch `local.conf` or `ssl.conf`.
 to `/var/www/dev.padstack.co.uk/`, plus Nix nginx/WireGuard config and WireGuard
 peer sync. Public/static pages are served directly; `/api/`, `/syson/`,
 `/pcbjam/`, and `/pi/` go to control LXC 104 `192.168.4.204:8081`. nginx clears
-client-supplied identity/worker headers before proxying.
+client-supplied identity/worker headers before proxying. Static dashboard,
+`/syson/`, and `/pi/` responses carry COOP/COEP for cross-origin isolation;
+`/pcbjam/` inherits PCBJam Caddy's headers unchanged.
 
 ## Verification
 
@@ -188,6 +198,12 @@ Unauthenticated public checks:
 ```bash
 # Public login/dashboard; no Basic Auth challenge
 curl -sSI https://dev.padstack.co.uk/login.html | grep -iE '^(HTTP/|www-authenticate:)'
+
+# Cross-origin isolation headers on dashboard and embedded app routes
+for p in / /login.html /syson/ /pi/; do
+  curl -sS -D - -o /dev/null --max-time 20 "https://dev.padstack.co.uk$p" \
+    | grep -iE '^(HTTP/|cross-origin-(opener|embedder)-policy:)'
+done
 
 # Session-protected API/apps return 401 JSON
 for p in /api/workspace /syson/ /pcbjam/ /pi/; do
@@ -212,14 +228,24 @@ with the admin password from `/var/lib/padstack-proxmox/control-104.secrets` on
   and PCBJam API deny non-members; owner can share/revoke existing accounts.
 - Registration/verification, admin allowlist add/remove, project create/rename/
   archive/restore, and membership controls.
+- Dashboard and the embedded PCBJam iframe both report
+  `crossOriginIsolated === true`; `SharedArrayBuffer` is available and the
+  editor boots without the shared-memory warning. `/pcbjam/` keeps Caddy's
+  single COOP/COEP headers and direct top-level `/pcbjam/recover` is headerless.
 - PCBJam lists a project, saves a KiCad file, keeps stable revisions, returns
   `409` on stale saves, and detects external edits.
 - SysON selected project opens separate native runtime; WebSocket stays same
   origin; model local/remote edits sync; simultaneous same-file edits show
   conflict and resolve.
+- SysON and Pi iframes still load under the COI dashboard and their WebSocket
+  connections work.
 - Pi `/pi/` WebSocket/API require worker token through control, show only
   selected project at `/workspace`, do not expose external URLs, and stop when
   membership is revoked.
+- Known edge: direct top-level `/pcbjam/recover` remains headerless and works,
+  but embedded iframe navigation to `/pcbjam/recover` is expected to be
+  blocked once the dashboard is COI; follow up with a dashboard/top-level
+  recovery flow.
 - No browser page errors or requests outside `dev.padstack.co.uk`.
 - Persistence across full `pi-103.sh`, `syson-101.sh`, and `control-104.sh`
   recreate/reboot (sessions/workspaces, native SysON project, admin session).
